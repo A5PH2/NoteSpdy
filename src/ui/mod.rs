@@ -1,12 +1,14 @@
 //! Interfaz nativa GTK4 + GtkSourceView 5 de NoteSpdy.
 
 pub mod modal;
+pub mod quick;
 
 use std::cell::RefCell;
 use std::ffi::{c_int, c_uint, c_void};
 
 use anyhow::Result;
 use async_channel::Receiver;
+use gtk4::gdk;
 use gtk4::gio;
 use gtk4::prelude::*;
 
@@ -17,6 +19,36 @@ const SIGINT: c_int = 2;
 const SIGTERM: c_int = 15;
 const G_PRIORITY_DEFAULT: c_int = 0;
 const G_SOURCE_REMOVE: c_int = 0;
+
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+
+thread_local! {
+    static LOGO_TEXTURE: RefCell<Option<Option<gdk::Texture>>> = const { RefCell::new(None) };
+}
+
+/// Decodifica y cachea en el hilo principal de GTK el logo embebido `assets/logo.png`.
+pub(crate) fn logo_texture() -> Option<gdk::Texture> {
+    LOGO_TEXTURE.with(|slot| {
+        if let Some(cached) = slot.borrow().as_ref() {
+            return cached.clone();
+        }
+        let bytes = gtk4::glib::Bytes::from_static(LOGO_PNG);
+        let decoded = gdk::Texture::from_bytes(&bytes).ok();
+        if decoded.is_none() {
+            tracing::warn!("Failed to decode embedded assets/logo.png");
+        }
+        *slot.borrow_mut() = Some(decoded.clone());
+        decoded
+    })
+}
+
+/// Crea un `gtk4::Image` con el logo embebido al tamaño indicado, o `None` si falla la decodificación.
+pub(crate) fn build_logo_image(size: i32) -> Option<gtk4::Image> {
+    let texture = logo_texture()?;
+    let img = gtk4::Image::from_paintable(Some(&texture));
+    img.set_pixel_size(size);
+    Some(img)
+}
 
 unsafe extern "C" {
     fn g_unix_signal_add_full(
@@ -73,7 +105,7 @@ fn register_unix_quit_signal(app: &gtk4::Application, signum: c_int) {
     }
 }
 
-/// Arranca la aplicación GTK4 en modo daemon residente y mantiene viva la sesión al ocultar la ventana.
+/// Arranca la aplicación GTK4 en modo daemon residente y mantiene viva la sesión al ocultar las ventanas.
 pub fn run_daemon_ui(
     config: Config,
     ipc_rx: Receiver<IpcCommand>,

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use chrono::DateTime;
 use notespdy::config::{
     Config, DEFAULT_AUTOSAVE_DEBOUNCE_MS, DEFAULT_FILE_OPENER, DEFAULT_FONT_FAMILY,
-    DEFAULT_FONT_SIZE, DEFAULT_QUICK_NOTES_DIR, DEFAULT_SCOPE_TO_QUICK_DIR, expand_tilde,
+    DEFAULT_FONT_SIZE, DEFAULT_QUICK_NOTES_DIR, DEFAULT_QUICK_RIGHT_MARGIN,
+    DEFAULT_SCOPE_TO_QUICK_DIR, expand_tilde,
 };
 use notespdy::core::{
     NoteFileRef, NoteFilter, NoteIndex, VaultEvent, VaultWatcher, atomic_write_file, content_hash,
@@ -75,6 +76,7 @@ fn config_toml_roundtrip_and_defaults() {
         font_family: "JetBrains Mono".to_string(),
         font_size: 16,
         file_opener: DEFAULT_FILE_OPENER.to_string(),
+        quick_right_margin: DEFAULT_QUICK_RIGHT_MARGIN,
     };
     assert_eq!(cfg.active_notes_root(), Some(vault_dir.clone()));
     cfg.save_to(&cfg_path).expect("save config");

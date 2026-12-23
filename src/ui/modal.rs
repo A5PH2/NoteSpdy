@@ -29,6 +29,8 @@ use crate::hyprland::{
     resolve_app_meta_from,
 };
 use crate::ipc::IpcCommand;
+use crate::ui::build_logo_image;
+use crate::ui::quick::{self, QuickWidgets};
 
 const EMBEDDED_CSS: &str = include_str!("style.css");
 const STYLE_SCHEMES: [&str; 4] = ["Adwaita-dark", "solarized-dark", "oblivion", "kate-dark"];
@@ -37,6 +39,21 @@ const MODAL_HEIGHT: i32 = 540;
 const MODAL_MIN_WIDTH: i32 = 520;
 const MODAL_MIN_HEIGHT: i32 = 360;
 const RENAME_CORRELATION_WINDOW_SECS: u64 = 5;
+
+/// Destino que solicitó crear una nota nueva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreateTarget {
+    Modal,
+    Quick,
+}
+
+/// Acción a ejecutar al finalizar la captura asíncrona de `HyprContext`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextTarget {
+    Modal,
+    Quick,
+    QuickNewNote,
+}
 
 /// Trabajos de I/O serializados ejecutados en orden FIFO por un único hilo worker.
 enum IoJob {
@@ -54,6 +71,7 @@ enum IoJob {
     CreateNote {
         vault_root: PathBuf,
         quick_notes_dir: String,
+        target: CreateTarget,
     },
     SaveNote {
         note: Box<Note>,
@@ -86,6 +104,7 @@ enum UiMessage {
         result: Result<NoteIndex, String>,
     },
     NoteCreated {
+        target: CreateTarget,
         result: Result<Note, String>,
     },
     NoteSaved {
@@ -110,7 +129,7 @@ enum UiMessage {
     },
     ContextCaptured {
         hypr: HyprContext,
-        present_window: bool,
+        target: ContextTarget,
     },
     InstalledAppsLoaded(Vec<DesktopApp>),
     PendingFileOpened {
@@ -133,7 +152,7 @@ struct SyncTracker {
 
 /// Referencias a los widgets GTK4 del modal.
 #[derive(Clone)]
-struct UiWidgets {
+pub(crate) struct UiWidgets {
     window: gtk4::ApplicationWindow,
     main_stack: gtk4::Stack,
     // Overlays internos
@@ -204,27 +223,30 @@ struct UiWidgets {
     font_css_provider: gtk4::CssProvider,
 }
 
-/// Estado mutable de la interfaz mantenido exclusivamente en el hilo principal de GTK.
-struct UiState {
-    config: Config,
-    active_vault: Option<PathBuf>,
-    index: Option<NoteIndex>,
-    active_note: Option<Note>,
-    filter: NoteFilter,
-    query: String,
-    hypr_context: HyprContext,
-    installed_apps: Vec<DesktopApp>,
-    autosave_timer: Option<glib::SourceId>,
-    pending_delete_target: Option<PathBuf>,
-    preview_current_path: Option<String>,
-    preview_current_content: String,
+/// Estado mutable compartido del daemon mantenido exclusivamente en el hilo principal de GTK.
+pub(crate) struct UiState {
+    pub(crate) config: Config,
+    pub(crate) active_vault: Option<PathBuf>,
+    pub(crate) index: Option<NoteIndex>,
+    pub(crate) active_note: Option<Note>,
+    pub(crate) quick_note: Option<Note>,
+    pub(crate) filter: NoteFilter,
+    pub(crate) query: String,
+    pub(crate) hypr_context: HyprContext,
+    pub(crate) installed_apps: Vec<DesktopApp>,
+    pub(crate) autosave_timer: Option<glib::SourceId>,
+    pub(crate) quick_autosave_timer: Option<glib::SourceId>,
+    pub(crate) pending_delete_target: Option<PathBuf>,
+    pub(crate) preview_current_path: Option<String>,
+    pub(crate) preview_current_content: String,
     sync_tracker: Arc<Mutex<SyncTracker>>,
     recent_removed: HashMap<u64, (PathBuf, Instant)>,
     watcher: Option<VaultWatcher>,
     watcher_tx: Sender<VaultEvent>,
     io_tx: Sender<IoJob>,
     ui_tx: Sender<UiMessage>,
-    suppress_updates: bool,
+    pub(crate) suppress_updates: bool,
+    pub(crate) quick_suppress_updates: bool,
 }
 
 /// Construye e inicializa la ventana modal flotante de NoteSpdy.
@@ -244,6 +266,7 @@ pub fn build_modal_window(
     spawn_io_worker(io_rx, ui_tx.clone(), Arc::clone(&sync_tracker));
 
     let widgets = create_widgets(app, &config);
+    let quick_widgets = quick::create_quick_widgets(app, &config);
     apply_editor_font(
         &widgets.font_css_provider,
         &config.font_family,
@@ -255,11 +278,13 @@ pub fn build_modal_window(
         active_vault: None,
         index: None,
         active_note: None,
+        quick_note: None,
         filter: NoteFilter::All,
         query: String::new(),
         hypr_context: HyprContext::default(),
         installed_apps: Vec::new(),
         autosave_timer: None,
+        quick_autosave_timer: None,
         pending_delete_target: None,
         preview_current_path: None,
         preview_current_content: String::new(),
@@ -270,18 +295,30 @@ pub fn build_modal_window(
         io_tx,
         ui_tx: ui_tx.clone(),
         suppress_updates: false,
+        quick_suppress_updates: false,
     }));
 
-    wire_events(&widgets, &state);
-    spawn_ui_message_loop(widgets.clone(), Rc::clone(&state), ui_rx);
-    spawn_watcher_event_loop(widgets.clone(), Rc::clone(&state), watcher_rx);
-    spawn_ipc_loop(widgets.clone(), Rc::clone(&state), ipc_rx);
+    wire_events(&widgets, &quick_widgets, &state);
+    quick::wire_quick_events(&quick_widgets, &widgets, &state);
+    spawn_ui_message_loop(widgets.clone(), quick_widgets.clone(), Rc::clone(&state), ui_rx);
+    spawn_watcher_event_loop(
+        widgets.clone(),
+        quick_widgets.clone(),
+        Rc::clone(&state),
+        watcher_rx,
+    );
+    spawn_ipc_loop(
+        widgets.clone(),
+        quick_widgets.clone(),
+        Rc::clone(&state),
+        ipc_rx,
+    );
 
     // Cargar caché de aplicaciones instaladas (.desktop) en el worker de I/O.
     enqueue_io(&state, IoJob::LoadInstalledApps);
 
     if let Some(vault_path) = config.resolved_vault_path() {
-        activate_vault(&widgets, &state, vault_path);
+        activate_vault(&widgets, &quick_widgets, &state, vault_path);
     } else {
         show_onboarding(
             &widgets,
@@ -289,8 +326,10 @@ pub fn build_modal_window(
         );
     }
 
+    quick_widgets.window.set_visible(false);
+
     if start_visible {
-        capture_hypr_context_async(ui_tx, true);
+        capture_hypr_context_async(ui_tx, ContextTarget::Modal);
     } else {
         widgets.window.set_visible(false);
     }
@@ -300,20 +339,17 @@ pub fn build_modal_window(
 
 /// Captura `HyprContext` en un hilo de fondo ligero (fuera del worker de disco y fuera de GTK)
 /// para capturar la app activa antes de presentar la ventana.
-fn capture_hypr_context_async(ui_tx: Sender<UiMessage>, present_window: bool) {
+fn capture_hypr_context_async(ui_tx: Sender<UiMessage>, target: ContextTarget) {
     let tx_thread = ui_tx.clone();
     let builder = thread::Builder::new().name("notespdy-hypr-ctx".to_string());
     if let Err(err) = builder.spawn(move || {
         let hypr = HyprContext::capture();
-        let _ = tx_thread.send_blocking(UiMessage::ContextCaptured {
-            hypr,
-            present_window,
-        });
+        let _ = tx_thread.send_blocking(UiMessage::ContextCaptured { hypr, target });
     }) {
         tracing::warn!(error = %err, "Failed to spawn HyprContext capture thread");
         let _ = ui_tx.try_send(UiMessage::ContextCaptured {
             hypr: HyprContext::default(),
-            present_window,
+            target,
         });
     }
 }
@@ -361,13 +397,14 @@ fn spawn_io_worker(
                 IoJob::CreateNote {
                     vault_root,
                     quick_notes_dir,
+                    target,
                 } => {
                     let result = create_note(&vault_root, &quick_notes_dir, "")
                         .inspect(|note| {
                             record_saved_hash(&sync_tracker, &note.path, note.content_hash);
                         })
                         .map_err(|err| err.to_string());
-                    let _ = ui_tx.send_blocking(UiMessage::NoteCreated { result });
+                    let _ = ui_tx.send_blocking(UiMessage::NoteCreated { target, result });
                 }
                 IoJob::SaveNote {
                     mut note,
@@ -602,7 +639,7 @@ fn apply_editor_font(provider: &gtk4::CssProvider, font_family: &str, font_size:
     provider.load_from_string(&css);
 }
 
-fn build_app_icon(icon_name: Option<&str>, size: i32) -> gtk4::Image {
+pub(crate) fn build_app_icon(icon_name: Option<&str>, size: i32) -> gtk4::Image {
     let img = if let Some(raw) = icon_name.map(str::trim).filter(|s| !s.is_empty()) {
         if raw.starts_with('/') {
             gtk4::Image::from_file(raw)
@@ -680,6 +717,10 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
     onboarding_pick_btn.set_halign(gtk4::Align::Center);
     onboarding_pick_btn.add_css_class("notespdy-primary-btn");
 
+    if let Some(logo) = build_logo_image(64) {
+        logo.set_halign(gtk4::Align::Center);
+        onboarding_card.append(&logo);
+    }
     onboarding_card.append(&onboarding_title);
     onboarding_card.append(&onboarding_status);
     onboarding_card.append(&onboarding_pick_btn);
@@ -1041,6 +1082,20 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
     settings_body.set_margin_bottom(18);
     settings_body.set_margin_start(22);
     settings_body.set_margin_end(22);
+
+    // Cabecera discreta de marca y versión en Ajustes
+    let brand_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    brand_header.set_valign(gtk4::Align::Center);
+    if let Some(logo) = build_logo_image(28) {
+        brand_header.append(&logo);
+    }
+    let brand_name = gtk4::Label::new(Some("NoteSpdy"));
+    brand_name.add_css_class("notespdy-section-title");
+    let brand_version = gtk4::Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    brand_version.add_css_class("notespdy-version-badge");
+    brand_header.append(&brand_name);
+    brand_header.append(&brand_version);
+    settings_body.append(&brand_header);
 
     // Sección Vault
     let vault_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -1405,7 +1460,7 @@ fn create_dark_source_buffer() -> sourceview5::Buffer {
     buffer
 }
 
-fn create_markdown_buffer() -> sourceview5::Buffer {
+pub(crate) fn create_markdown_buffer() -> sourceview5::Buffer {
     let buffer = create_dark_source_buffer();
     let lang_manager = sourceview5::LanguageManager::default();
     if let Some(markdown_lang) = lang_manager.language("markdown") {
@@ -1417,12 +1472,13 @@ fn create_markdown_buffer() -> sourceview5::Buffer {
     buffer
 }
 
-fn wire_events(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
+fn wire_events(widgets: &UiWidgets, quick: &QuickWidgets, state: &Rc<RefCell<UiState>>) {
     // Atajos de teclado globales (Capture phase)
     let key_controller = gtk4::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
         let w = widgets.clone();
+        let q = quick.clone();
         let state = Rc::clone(state);
         key_controller.connect_key_pressed(move |_, key, _, modifiers| {
             if key == gdk::Key::Escape {
@@ -1487,7 +1543,7 @@ fn wire_events(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
                     gdk::Key::n | gdk::Key::N => {
                         close_delete_confirmation(&w, &state);
                         close_file_preview(&w, &state);
-                        trigger_create_note(&w, &state);
+                        trigger_create_note(&w, &q, &state);
                         return glib::Propagation::Stop;
                     }
                     gdk::Key::f | gdk::Key::F => {
@@ -1563,9 +1619,10 @@ fn wire_events(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
     }
     {
         let w = widgets.clone();
+        let q = quick.clone();
         let state = Rc::clone(state);
         widgets.confirm_delete_ok_btn.connect_clicked(move |_| {
-            execute_confirmed_delete(&w, &state);
+            execute_confirmed_delete(&w, &q, &state);
         });
     }
 
@@ -1662,9 +1719,10 @@ fn wire_events(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
     // Botón '+' crear nota nueva
     {
         let w = widgets.clone();
+        let q = quick.clone();
         let state = Rc::clone(state);
         widgets.new_note_btn.connect_clicked(move |_| {
-            trigger_create_note(&w, &state);
+            trigger_create_note(&w, &q, &state);
         });
     }
 
@@ -1880,16 +1938,18 @@ fn wire_events(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
     // Onboarding y cambio de vault en Ajustes
     {
         let w = widgets.clone();
+        let q = quick.clone();
         let state = Rc::clone(state);
         widgets.onboarding_pick_btn.connect_clicked(move |_| {
-            open_vault_chooser(&w, &state);
+            open_vault_chooser(&w, &q, &state);
         });
     }
     {
         let w = widgets.clone();
+        let q = quick.clone();
         let state = Rc::clone(state);
         widgets.change_vault_btn.connect_clicked(move |_| {
-            open_vault_chooser(&w, &state);
+            open_vault_chooser(&w, &q, &state);
         });
     }
 
@@ -2034,7 +2094,11 @@ fn close_delete_confirmation(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) 
     widgets.confirm_delete_overlay.set_visible(false);
 }
 
-fn execute_confirmed_delete(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
+fn execute_confirmed_delete(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+) {
     let target_path = state.borrow_mut().pending_delete_target.take();
     widgets.confirm_delete_overlay.set_visible(false);
 
@@ -2042,7 +2106,7 @@ fn execute_confirmed_delete(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
         return;
     };
 
-    let was_active = {
+    let (was_active, was_quick) = {
         let mut st = state.borrow_mut();
         let is_active = st
             .active_note
@@ -2055,10 +2119,21 @@ fn execute_confirmed_delete(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
             }
             st.active_note = None;
         }
+        let is_quick = st
+            .quick_note
+            .as_ref()
+            .map(|n| n.path == path)
+            .unwrap_or(false);
+        if is_quick {
+            if let Some(timer) = st.quick_autosave_timer.take() {
+                timer.remove();
+            }
+            st.quick_note = None;
+        }
         if let Some(index) = st.index.as_mut() {
             index.remove_path(&path);
         }
-        is_active
+        (is_active, is_quick)
     };
 
     enqueue_io(state, IoJob::DeleteNote { path });
@@ -2066,6 +2141,9 @@ fn execute_confirmed_delete(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
 
     if was_active {
         widgets.main_stack.set_visible_child_name("dashboard");
+    }
+    if was_quick {
+        quick::ensure_quick_has_note(quick, state, false);
     }
 }
 
@@ -2816,32 +2894,46 @@ fn update_editor_font_preference(
     }
 }
 
+fn hide_modal_cleanly(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
+    flush_pending_autosave(state);
+    close_delete_confirmation(widgets, state);
+    close_file_preview(widgets, state);
+    widgets.add_app_popover.popdown();
+    widgets.app_filter_popover.popdown();
+    if widgets.window.is_visible() {
+        widgets.window.set_visible(false);
+    }
+}
+
 fn spawn_ui_message_loop(
     widgets: UiWidgets,
+    quick: QuickWidgets,
     state: Rc<RefCell<UiState>>,
     ui_rx: Receiver<UiMessage>,
 ) {
     glib::MainContext::default().spawn_local(async move {
         while let Ok(msg) = ui_rx.recv().await {
-            handle_ui_message(&widgets, &state, msg);
+            handle_ui_message(&widgets, &quick, &state, msg);
         }
     });
 }
 
 fn spawn_watcher_event_loop(
     widgets: UiWidgets,
+    quick: QuickWidgets,
     state: Rc<RefCell<UiState>>,
     watcher_rx: Receiver<VaultEvent>,
 ) {
     glib::MainContext::default().spawn_local(async move {
         while let Ok(event) = watcher_rx.recv().await {
-            handle_vault_event(&widgets, &state, event);
+            handle_vault_event(&widgets, &quick, &state, event);
         }
     });
 }
 
 fn spawn_ipc_loop(
     widgets: UiWidgets,
+    quick: QuickWidgets,
     state: Rc<RefCell<UiState>>,
     ipc_rx: Receiver<IpcCommand>,
 ) {
@@ -2850,24 +2942,46 @@ fn spawn_ipc_loop(
             match cmd {
                 IpcCommand::ToggleModal => {
                     if widgets.window.is_visible() {
-                        flush_pending_autosave(&state);
-                        widgets.window.set_visible(false);
+                        hide_modal_cleanly(&widgets, &state);
                     } else {
+                        quick::hide_quick_cleanly(&quick, &state);
                         let ui_tx = state.borrow().ui_tx.clone();
-                        capture_hypr_context_async(ui_tx, true);
+                        capture_hypr_context_async(ui_tx, ContextTarget::Modal);
                     }
                 }
                 IpcCommand::ShowModal => {
+                    quick::hide_quick_cleanly(&quick, &state);
                     if !widgets.window.is_visible() {
                         let ui_tx = state.borrow().ui_tx.clone();
-                        capture_hypr_context_async(ui_tx, true);
+                        capture_hypr_context_async(ui_tx, ContextTarget::Modal);
                     }
                 }
                 IpcCommand::HideModal => {
-                    if widgets.window.is_visible() {
-                        flush_pending_autosave(&state);
-                        widgets.window.set_visible(false);
+                    hide_modal_cleanly(&widgets, &state);
+                }
+                IpcCommand::ToggleQuick => {
+                    if quick.window.is_visible() {
+                        quick::hide_quick_cleanly(&quick, &state);
+                    } else {
+                        hide_modal_cleanly(&widgets, &state);
+                        let ui_tx = state.borrow().ui_tx.clone();
+                        capture_hypr_context_async(ui_tx, ContextTarget::Quick);
                     }
+                }
+                IpcCommand::ShowQuick => {
+                    hide_modal_cleanly(&widgets, &state);
+                    if !quick.window.is_visible() {
+                        let ui_tx = state.borrow().ui_tx.clone();
+                        capture_hypr_context_async(ui_tx, ContextTarget::Quick);
+                    }
+                }
+                IpcCommand::HideQuick => {
+                    quick::hide_quick_cleanly(&quick, &state);
+                }
+                IpcCommand::NewQuick => {
+                    hide_modal_cleanly(&widgets, &state);
+                    let ui_tx = state.borrow().ui_tx.clone();
+                    capture_hypr_context_async(ui_tx, ContextTarget::QuickNewNote);
                 }
                 IpcCommand::Ping => {
                     tracing::debug!("Received IPC Ping in UI loop");
@@ -2877,24 +2991,56 @@ fn spawn_ipc_loop(
     });
 }
 
-fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiMessage) {
+fn handle_ui_message(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+    msg: UiMessage,
+) {
     match msg {
-        UiMessage::ContextCaptured {
-            hypr,
-            present_window,
-        } => {
-            let installed = {
+        UiMessage::ContextCaptured { hypr, target } => {
+            let (installed, has_vault) = {
                 let mut st = state.borrow_mut();
                 st.hypr_context = hypr.clone();
-                st.installed_apps.clone()
+                (st.installed_apps.clone(), st.active_vault.is_some())
             };
             update_active_app_indicator(widgets, &hypr, &installed);
+            quick::update_quick_active_app_indicator(quick, &hypr, &installed);
             refresh_dashboard_cards(widgets, state);
             if state.borrow().active_note.is_some() {
                 refresh_editor_app_chips(widgets, state);
             }
-            if present_window {
-                widgets.window.present();
+
+            match target {
+                ContextTarget::Modal => {
+                    quick::hide_quick_cleanly(quick, state);
+                    widgets.window.present();
+                }
+                ContextTarget::Quick => {
+                    hide_modal_cleanly(widgets, state);
+                    if !has_vault {
+                        show_onboarding(
+                            widgets,
+                            "Selecciona la carpeta de tu vault de Obsidian para usar Notas Rápidas.",
+                        );
+                        widgets.window.present();
+                    } else {
+                        quick::ensure_quick_has_note(quick, state, true);
+                        quick.window.present();
+                    }
+                }
+                ContextTarget::QuickNewNote => {
+                    hide_modal_cleanly(widgets, state);
+                    if !has_vault {
+                        show_onboarding(
+                            widgets,
+                            "Selecciona la carpeta de tu vault de Obsidian para crear una nota rápida.",
+                        );
+                        widgets.window.present();
+                    } else {
+                        trigger_create_quick_note(quick, widgets, state);
+                    }
+                }
             }
         }
         UiMessage::InstalledAppsLoaded(apps) => {
@@ -2905,6 +3051,7 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                 st.hypr_context.clone()
             };
             update_active_app_indicator(widgets, &hypr, &apps);
+            quick::update_quick_active_app_indicator(quick, &hypr, &apps);
             refresh_dashboard_cards(widgets, state);
             if state.borrow().active_note.is_some() {
                 refresh_editor_app_chips(widgets, state);
@@ -2950,6 +3097,9 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                     };
                     update_settings_vault_label(widgets, &vault_root, &config_snapshot);
                     refresh_dashboard_cards(widgets, state);
+                    if quick.window.is_visible() {
+                        quick::ensure_quick_has_note(quick, state, false);
+                    }
 
                     let current_view = widgets.main_stack.visible_child_name();
                     if current_view.is_none() || current_view.as_deref() == Some("onboarding") {
@@ -2969,7 +3119,7 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                 }
             }
         }
-        UiMessage::NoteCreated { result } => match result {
+        UiMessage::NoteCreated { target, result } => match result {
             Ok(note) => {
                 {
                     let mut st = state.borrow_mut();
@@ -2979,13 +3129,38 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                     }
                 }
                 refresh_dashboard_cards(widgets, state);
-                open_note_in_editor(widgets, state, note, true);
-                set_status(widgets, "Guardado", StatusKind::Normal);
+                match target {
+                    CreateTarget::Modal => {
+                        open_note_in_editor(widgets, state, note, true);
+                        set_status(widgets, "Guardado", StatusKind::Normal);
+                    }
+                    CreateTarget::Quick => {
+                        hide_modal_cleanly(widgets, state);
+                        quick::load_note_into_quick(quick, state, note, true);
+                        if !quick.window.is_visible() {
+                            quick.window.present();
+                        }
+                        quick.source_view.grab_focus();
+                        quick::set_quick_status(quick, "Guardado", StatusKind::Normal);
+                    }
+                }
             }
             Err(err) => {
                 tracing::error!(error = %err, "Failed to create quick note");
                 let msg = format!("Error: {err}");
-                set_status_with_tooltip(widgets, &msg, Some(&msg), StatusKind::Error);
+                match target {
+                    CreateTarget::Modal => {
+                        set_status_with_tooltip(widgets, &msg, Some(&msg), StatusKind::Error);
+                    }
+                    CreateTarget::Quick => {
+                        quick::set_quick_status_with_tooltip(
+                            quick,
+                            &msg,
+                            Some(&msg),
+                            StatusKind::Error,
+                        );
+                    }
+                }
             }
         },
         UiMessage::NoteSaved {
@@ -2994,7 +3169,7 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
             result,
         } => match result {
             Ok((saved_note, changed)) => {
-                let should_mark_saved = {
+                let (mark_modal_saved, mark_quick_saved, reload_modal_from_quick, reload_quick_from_modal) = {
                     let mut st = state.borrow_mut();
                     record_saved_hash(&st.sync_tracker, &saved_note.path, saved_note.content_hash);
                     if let Some(index) = st.index.as_mut() {
@@ -3004,22 +3179,64 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                             index.insert(saved_note.clone());
                         }
                     }
+
+                    let mut reload_modal = false;
                     if let Some(active) = st.active_note.as_mut() {
                         let matches_active = active.path == path
                             || old_path.as_ref().map(|p| p == &active.path).unwrap_or(false);
                         if matches_active {
+                            let body_differs = active.body != saved_note.body
+                                || active.meta.title != saved_note.meta.title
+                                || active.meta.notespdy_pinned != saved_note.meta.notespdy_pinned;
                             active.path = saved_note.path.clone();
                             active.rel_path = saved_note.rel_path.clone();
                             active.content_hash = saved_note.content_hash;
                             active.meta.updated = saved_note.meta.updated;
                             active.has_frontmatter = saved_note.has_frontmatter;
+                            if body_differs && st.autosave_timer.is_none() {
+                                reload_modal = true;
+                            }
                         }
                     }
-                    st.autosave_timer.is_none()
+
+                    let mut reload_quick = false;
+                    if let Some(qnote) = st.quick_note.as_mut() {
+                        let matches_quick = qnote.path == path
+                            || old_path.as_ref().map(|p| p == &qnote.path).unwrap_or(false);
+                        if matches_quick {
+                            let body_differs = qnote.body != saved_note.body
+                                || qnote.meta.title != saved_note.meta.title
+                                || qnote.meta.notespdy_pinned != saved_note.meta.notespdy_pinned;
+                            qnote.path = saved_note.path.clone();
+                            qnote.rel_path = saved_note.rel_path.clone();
+                            qnote.content_hash = saved_note.content_hash;
+                            qnote.meta.updated = saved_note.meta.updated;
+                            qnote.has_frontmatter = saved_note.has_frontmatter;
+                            if body_differs && st.quick_autosave_timer.is_none() {
+                                reload_quick = true;
+                            }
+                        }
+                    }
+
+                    (
+                        st.autosave_timer.is_none(),
+                        st.quick_autosave_timer.is_none(),
+                        reload_modal,
+                        reload_quick,
+                    )
                 };
 
-                if should_mark_saved {
+                if mark_modal_saved {
                     set_status(widgets, "Guardado", StatusKind::Normal);
+                }
+                if mark_quick_saved {
+                    quick::set_quick_status(quick, "Guardado", StatusKind::Normal);
+                }
+                if reload_modal_from_quick {
+                    load_note_into_editor_widgets(widgets, state, saved_note.clone(), false);
+                }
+                if reload_quick_from_modal {
+                    quick::load_note_into_quick(quick, state, saved_note.clone(), false);
                 }
                 if changed || old_path.is_some() {
                     refresh_dashboard_cards(widgets, state);
@@ -3029,6 +3246,7 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                 tracing::error!(path = %path.display(), error = %err, "Failed to save note");
                 let msg = format!("Error: {err}");
                 set_status_with_tooltip(widgets, &msg, Some(&msg), StatusKind::Error);
+                quick::set_quick_status_with_tooltip(quick, &msg, Some(&msg), StatusKind::Error);
             }
         },
         UiMessage::NoteDeleted { path, result } => match result {
@@ -3065,7 +3283,18 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                                             a.path == path && a.content_hash != note.content_hash
                                         })
                                         .unwrap_or(false);
-                                ExternalUpdateAction::Updated { reload_editor }
+                                let reload_quick = st.quick_autosave_timer.is_none()
+                                    && st
+                                        .quick_note
+                                        .as_ref()
+                                        .map(|q| {
+                                            q.path == path && q.content_hash != note.content_hash
+                                        })
+                                        .unwrap_or(false);
+                                ExternalUpdateAction::Updated {
+                                    reload_editor,
+                                    reload_quick,
+                                }
                             }
                         } else {
                             let prev_path = index
@@ -3084,24 +3313,37 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                                 sync_title_from_filename_if_renamed(&mut note, prev_stem);
                                 index.rename_entry(&old_p, note.clone());
 
+                                let mut reload_editor = false;
                                 if let Some(active) = st.active_note.as_mut()
                                     && active.path == old_p
                                 {
-                                    let reload_editor = st.autosave_timer.is_none();
+                                    reload_editor = st.autosave_timer.is_none();
                                     if !reload_editor {
                                         active.path = note.path.clone();
                                         active.rel_path = note.rel_path.clone();
                                     }
-                                    ExternalUpdateAction::Updated { reload_editor }
-                                } else {
-                                    ExternalUpdateAction::Updated {
-                                        reload_editor: false,
+                                }
+
+                                let mut reload_quick = false;
+                                if let Some(qnote) = st.quick_note.as_mut()
+                                    && qnote.path == old_p
+                                {
+                                    reload_quick = st.quick_autosave_timer.is_none();
+                                    if !reload_quick {
+                                        qnote.path = note.path.clone();
+                                        qnote.rel_path = note.rel_path.clone();
                                     }
+                                }
+
+                                ExternalUpdateAction::Updated {
+                                    reload_editor,
+                                    reload_quick,
                                 }
                             } else {
                                 index.insert(note.clone());
                                 ExternalUpdateAction::Updated {
                                     reload_editor: false,
+                                    reload_quick: false,
                                 }
                             }
                         }
@@ -3110,16 +3352,24 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
                     }
                 };
 
-                if let ExternalUpdateAction::Updated { reload_editor } = action {
+                if let ExternalUpdateAction::Updated {
+                    reload_editor,
+                    reload_quick,
+                } = action
+                {
                     refresh_dashboard_cards(widgets, state);
                     if reload_editor {
-                        load_note_into_editor_widgets(widgets, state, note, false);
+                        load_note_into_editor_widgets(widgets, state, note.clone(), false);
                         set_status(widgets, "Actualizado", StatusKind::Normal);
+                    }
+                    if reload_quick {
+                        quick::load_note_into_quick(quick, state, note, false);
+                        quick::set_quick_status(quick, "Actualizado", StatusKind::Normal);
                     }
                 }
             }
             Ok(None) => {
-                handle_removed_path(widgets, state, &path);
+                handle_removed_path(widgets, quick, state, &path);
             }
             Err(err) => {
                 tracing::warn!(path = %path.display(), error = %err, "Failed to reload externally modified note");
@@ -3157,10 +3407,18 @@ fn handle_ui_message(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, msg: UiM
 
 enum ExternalUpdateAction {
     Ignore,
-    Updated { reload_editor: bool },
+    Updated {
+        reload_editor: bool,
+        reload_quick: bool,
+    },
 }
 
-fn handle_vault_event(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, event: VaultEvent) {
+fn handle_vault_event(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+    event: VaultEvent,
+) {
     match event {
         VaultEvent::Modified(path) => {
             let active_root = state.borrow().config.active_notes_root();
@@ -3174,7 +3432,7 @@ fn handle_vault_event(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, event: 
             enqueue_io(state, IoJob::LoadExternalFile { active_root, path });
         }
         VaultEvent::Removed(path) => {
-            handle_removed_path(widgets, state, &path);
+            handle_removed_path(widgets, quick, state, &path);
         }
         VaultEvent::RescanRequired => {
             trigger_rescan(state);
@@ -3205,7 +3463,12 @@ fn trigger_rescan(state: &Rc<RefCell<UiState>>) {
     }
 }
 
-fn handle_removed_path(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, path: &Path) {
+fn handle_removed_path(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+    path: &Path,
+) {
     let was_internal = {
         let st = state.borrow();
         let mut tracker = lock_tracker(&st.sync_tracker);
@@ -3215,7 +3478,7 @@ fn handle_removed_path(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, path: 
         return;
     }
 
-    let was_active = {
+    let (was_active, was_quick) = {
         let mut st = state.borrow_mut();
         {
             let mut tracker = lock_tracker(&st.sync_tracker);
@@ -3237,7 +3500,18 @@ fn handle_removed_path(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, path: 
             }
             st.active_note = None;
         }
-        is_active
+        let is_quick = st
+            .quick_note
+            .as_ref()
+            .map(|n| n.path == path)
+            .unwrap_or(false);
+        if is_quick {
+            if let Some(timer) = st.quick_autosave_timer.take() {
+                timer.remove();
+            }
+            st.quick_note = None;
+        }
+        (is_active, is_quick)
     };
 
     refresh_dashboard_cards(widgets, state);
@@ -3246,6 +3520,9 @@ fn handle_removed_path(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>, path: 
         close_delete_confirmation(widgets, state);
         close_file_preview(widgets, state);
         widgets.main_stack.set_visible_child_name("dashboard");
+    }
+    if was_quick {
+        quick::ensure_quick_has_note(quick, state, false);
     }
 }
 
@@ -3256,12 +3533,15 @@ fn prune_recent_removed(map: &mut HashMap<u64, (PathBuf, Instant)>) {
 
 fn activate_vault(
     widgets: &UiWidgets,
+    quick: &QuickWidgets,
     state: &Rc<RefCell<UiState>>,
     vault_root: PathBuf,
 ) {
     flush_pending_autosave(state);
+    flush_quick_autosave(state);
     close_delete_confirmation(widgets, state);
     close_file_preview(widgets, state);
+    quick::clear_quick_editor(quick, state);
 
     let (watcher_tx, quick_notes_dir, scope_to_quick_dir, config_snapshot) = {
         let mut st = state.borrow_mut();
@@ -3299,7 +3579,11 @@ fn activate_vault(
     );
 }
 
-fn trigger_create_note(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
+fn trigger_create_note(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+) {
     flush_pending_autosave(state);
     close_delete_confirmation(widgets, state);
     close_file_preview(widgets, state);
@@ -3310,7 +3594,7 @@ fn trigger_create_note(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
     };
 
     let Some(vault_root) = vault_root else {
-        open_vault_chooser(widgets, state);
+        open_vault_chooser(widgets, quick, state);
         return;
     };
 
@@ -3320,11 +3604,67 @@ fn trigger_create_note(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
         IoJob::CreateNote {
             vault_root,
             quick_notes_dir,
+            target: CreateTarget::Modal,
         },
     );
 }
 
-fn open_vault_chooser(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
+pub(crate) fn trigger_create_quick_note(
+    quick: &QuickWidgets,
+    modal: &UiWidgets,
+    state: &Rc<RefCell<UiState>>,
+) {
+    flush_quick_autosave(state);
+
+    let (vault_root, quick_notes_dir) = {
+        let st = state.borrow();
+        (st.active_vault.clone(), st.config.quick_notes_dir.clone())
+    };
+
+    let Some(vault_root) = vault_root else {
+        quick::hide_quick_cleanly(quick, state);
+        show_onboarding(
+            modal,
+            "Selecciona la carpeta de tu vault de Obsidian para crear una nota rápida.",
+        );
+        modal.window.present();
+        return;
+    };
+
+    quick::set_quick_status(quick, "Creando...", StatusKind::Saving);
+    enqueue_io(
+        state,
+        IoJob::CreateNote {
+            vault_root,
+            quick_notes_dir,
+            target: CreateTarget::Quick,
+        },
+    );
+}
+
+pub(crate) fn expand_quick_to_modal(
+    quick: &QuickWidgets,
+    modal: &UiWidgets,
+    state: &Rc<RefCell<UiState>>,
+) {
+    quick::hide_quick_cleanly(quick, state);
+
+    let note_to_open = state.borrow().quick_note.clone();
+    if let Some(note) = note_to_open {
+        open_note_in_editor(modal, state, note, true);
+    } else if state.borrow().active_vault.is_some() {
+        refresh_dashboard_cards(modal, state);
+        modal.main_stack.set_visible_child_name("dashboard");
+    }
+
+    modal.window.present();
+}
+
+fn open_vault_chooser(
+    widgets: &UiWidgets,
+    quick: &QuickWidgets,
+    state: &Rc<RefCell<UiState>>,
+) {
     let dialog = gtk4::FileDialog::builder()
         .title("Seleccionar vault de Obsidian")
         .modal(true)
@@ -3336,6 +3676,7 @@ fn open_vault_chooser(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
     }
 
     let widgets_clone = widgets.clone();
+    let quick_clone = quick.clone();
     let state_clone = Rc::clone(state);
     dialog.select_folder(
         Some(&widgets.window),
@@ -3355,7 +3696,7 @@ fn open_vault_chooser(widgets: &UiWidgets, state: &Rc<RefCell<UiState>>) {
                             config: config_to_save,
                         },
                     );
-                    activate_vault(&widgets_clone, &state_clone, path);
+                    activate_vault(&widgets_clone, &quick_clone, &state_clone, path);
                     widgets_clone
                         .main_stack
                         .set_visible_child_name("dashboard");
@@ -3733,6 +4074,47 @@ fn dispatch_save_active_note(state: &Rc<RefCell<UiState>>) {
     );
 }
 
+pub(crate) fn flush_quick_autosave(state: &Rc<RefCell<UiState>>) {
+    let had_pending = {
+        let mut st = state.borrow_mut();
+        if let Some(timer) = st.quick_autosave_timer.take() {
+            timer.remove();
+            true
+        } else {
+            false
+        }
+    };
+
+    if had_pending {
+        dispatch_save_quick_note(state);
+    }
+}
+
+pub(crate) fn dispatch_save_quick_note(state: &Rc<RefCell<UiState>>) {
+    let (note_to_save, index_root) = {
+        let st = state.borrow();
+        let root = st
+            .index
+            .as_ref()
+            .map(|idx| idx.vault_root().to_path_buf())
+            .or_else(|| st.config.active_notes_root())
+            .or_else(|| st.active_vault.clone());
+        (st.quick_note.clone(), root)
+    };
+
+    let (Some(note), Some(index_root)) = (note_to_save, index_root) else {
+        return;
+    };
+
+    enqueue_io(
+        state,
+        IoJob::SaveNote {
+            note: Box::new(note),
+            index_root,
+        },
+    );
+}
+
 fn show_onboarding(widgets: &UiWidgets, message: &str) {
     widgets.onboarding_status.set_text(message);
     widgets.main_stack.set_visible_child_name("onboarding");
@@ -3751,7 +4133,7 @@ fn update_settings_vault_label(widgets: &UiWidgets, vault_root: &Path, config: &
 }
 
 #[derive(Clone, Copy)]
-enum StatusKind {
+pub(crate) enum StatusKind {
     Normal,
     Saving,
     Error,

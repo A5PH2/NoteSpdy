@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NoteSpdy
+GenericName=Quick Notes
+Comment=Fast native Markdown notes synced with your Obsidian vault on Hyprland/Wayland
+Exec=notespdy toggle --modal
+Icon=notespdy
+Terminal=false
+Categories=Utility;TextEditor;Office;
+Keywords=notes;markdown;obsidian;hyprland;wayland;quick;
+StartupWMClass=notespdy
+StartupNotify=false

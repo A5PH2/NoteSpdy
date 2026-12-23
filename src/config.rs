@@ -14,6 +14,7 @@ pub const DEFAULT_SCOPE_TO_QUICK_DIR: bool = true;
 pub const DEFAULT_FONT_FAMILY: &str = "system";
 pub const DEFAULT_FONT_SIZE: u32 = 14;
 pub const DEFAULT_FILE_OPENER: &str = "auto";
+pub const DEFAULT_QUICK_RIGHT_MARGIN: i32 = 64;
 
 fn default_quick_notes_dir() -> String {
     DEFAULT_QUICK_NOTES_DIR.to_string()
@@ -39,6 +40,10 @@ fn default_file_opener() -> String {
     DEFAULT_FILE_OPENER.to_string()
 }
 
+fn default_quick_right_margin() -> i32 {
+    DEFAULT_QUICK_RIGHT_MARGIN
+}
+
 /// Configuración persistente de NoteSpdy almacenada en `~/.config/notespdy/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -55,6 +60,8 @@ pub struct Config {
     pub font_size: u32,
     #[serde(default = "default_file_opener")]
     pub file_opener: String,
+    #[serde(default = "default_quick_right_margin")]
+    pub quick_right_margin: i32,
 }
 
 impl Default for Config {
@@ -67,6 +74,7 @@ impl Default for Config {
             font_family: default_font_family(),
             font_size: default_font_size(),
             file_opener: default_file_opener(),
+            quick_right_margin: default_quick_right_margin(),
         }
     }
 }

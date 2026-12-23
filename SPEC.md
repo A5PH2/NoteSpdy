@@ -12,6 +12,7 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - `font_family`: familia tipográfica opcional para el editor (default: `"system"`, permitiendo configurar fuentes como `"Hack"`, `"Hack Nerd Font"`, `"JetBrains Mono"`, etc., con fallback limpio si no está instalada).
   - `font_size`: tamaño de fuente del editor en píxeles (default: `14`).
   - `file_opener`: comando opcional para abrir archivos pendientes (default: `"auto"`, que usa `xdg-open`; acepta comandos como `"zeditor"`, `"code"`, `"kitty"`, etc., ejecutados sin shell).
+  - `quick_right_margin`: margen derecho en píxeles para el panel lateral `--quick` (default: `64`, para separarlo del OSD derecho de volumen/brillo sin encimarse).
 - **Sincronización bidireccional de título y nombre de archivo `.md`:**
   - Al editar el título en NoteSpdy (tras debounce, al perder foco o al presionar `Enter`), se actualiza `title` en el frontmatter YAML y se renombra atómicamente el archivo `.md` en disco al título sanitizado (resolviendo colisiones con sufijos ` (2)`, ` (3)`), actualizando el índice sin duplicados.
   - Si Obsidian renombra un archivo `.md`, al recargarlo NoteSpdy adopta el nuevo nombre del archivo como título si estaba vacío o coincidía con el nombre anterior.
@@ -57,3 +58,19 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
 - **Metadatos, Archivos Pendientes y Vista Previa de Código en Editor:**
   - Franja minimalista bajo la cabecera con chips (ícono + nombre legible + `×`), selector `+ App` con buscador y botón toggle `Archivos (N)` que despliega el cajón de Archivos Pendientes (`gtk4::Revealer`, `180ms`) en la parte superior, inmediatamente debajo de la franja de metadatos.
   - Cada archivo pendiente (`notespdy_files`: `path`, `done`) permite marcar completado, abrir vista previa rápida de código de solo lectura (overlay estilo Spacedrive con `GtkSourceView 5`, números de línea, detección de lenguaje y lectura segura con límite de 256 KiB / detección binaria), abrir con `file_opener` (`auto` → `xdg-open` o editor configurado sin shell), copiar ruta al portapapeles, eliminar enlace o agregar rutas (teclado `Enter` o `gtk4::FileDialog`).
+
+## 4. Panel Lateral de Notas Rápidas (`--quick`) y Logo (Fase 3A)
+
+- **Comandos CLI / IPC:**
+  - `notespdy toggle --quick`, `notespdy show --quick`, `notespdy hide --quick` y `notespdy new --quick` (crea una nota rápida nueva en disco al instante y abre el panel con foco en el editor).
+- **Estado único compartido en el daemon:**
+  - `--modal` y `--quick` comparten una sola instancia de `NoteIndex`, `VaultWatcher`, configuración y worker FIFO de I/O; cualquier edición o creación se sincroniza al instante entre ambas vistas sin duplicar watchers.
+  - Exclusividad limpia: abrir `--quick` guarda y oculta `--modal` si estaba visible, y viceversa.
+- **Capa segura `gtk4-layer-shell` (`src/ui/quick.rs`):**
+  - Tamaño compacto (`380×460`), `Layer::Overlay`, **`KeyboardMode::OnDemand`** (prohibido `KeyboardMode::Exclusive`), anclada únicamente a `Edge::Right` (centrada verticalmente) con margen derecho `quick_right_margin` (default `64`), y fallback automático a ventana flotante estándar si el compositor no soporta `layer-shell`.
+- **Interfaz multi-nota ágil:**
+  - Cabecera compacta con selector para alternar notas rápidas, indicador de app activa, botón `+` (`Ctrl+N`), pin (`view-pin-symbolic`), botón Expandir al Modal (guarda, oculta `--quick` y abre `--modal` en esa nota) y botón `×`.
+  - Título editable sincronizado con el nombre del `.md`, indicador sutil de guardado y editor `GtkSourceView 5` con autoguardado debounced. `Esc` y `Ctrl+W` guardan y ocultan `--quick`.
+- **Identidad visual y `.desktop`:**
+  - `assets/logo.png` embebido para la pantalla de bienvenida del primer arranque y la cabecera discreta de Ajustes (`⚙`) junto a `NoteSpdy` y la versión del crate.
+  - Plantilla `integrations/desktop/notespdy.desktop` para lanzadores de aplicaciones.

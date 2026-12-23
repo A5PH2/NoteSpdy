@@ -26,21 +26,39 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Abre u oculta al instante el modal flotante de NoteSpdy (inicia el daemon si no existe)
+    /// Abre u oculta al instante la ventana de NoteSpdy (inicia el daemon si no existe)
     Toggle(TargetArgs),
-    /// Muestra el modal flotante de NoteSpdy (inicia el daemon si no existe)
+    /// Muestra la ventana de NoteSpdy (inicia el daemon si no existe)
     Show(TargetArgs),
-    /// Oculta el modal flotante de NoteSpdy si el daemon está activo
+    /// Oculta la ventana de NoteSpdy si el daemon está activo
     Hide(TargetArgs),
-    /// Inicia NoteSpdy residente en segundo plano con la ventana oculta
+    /// Crea una nota rápida nueva en disco al instante y abre el panel rápido con foco en el editor
+    New(NewArgs),
+    /// Inicia NoteSpdy residente en segundo plano con las ventanas ocultas
     Daemon,
 }
 
 #[derive(Debug, Args)]
 struct TargetArgs {
-    /// Abre u oculta la ventana modal flotante (Fase 1)
-    #[arg(long, default_value_t = true)]
+    /// Apunta a la ventana modal completa (Dashboard + Editor)
+    #[arg(long, conflicts_with = "quick")]
     modal: bool,
+    /// Apunta al panel lateral de notas rápidas (borde derecho)
+    #[arg(long, conflicts_with = "modal")]
+    quick: bool,
+}
+
+#[derive(Debug, Args)]
+struct NewArgs {
+    /// Crea una nota rápida nueva y abre el panel lateral --quick
+    #[arg(long, default_value_t = true)]
+    quick: bool,
+}
+
+impl TargetArgs {
+    fn is_quick(&self) -> bool {
+        self.quick
+    }
 }
 
 fn init_tracing() {
@@ -52,12 +70,16 @@ fn init_tracing() {
         .try_init();
 }
 
-fn start_daemon(start_visible: bool, fallback_cmd: Option<IpcCommand>) -> Result<()> {
+fn start_daemon(
+    start_modal_visible: bool,
+    initial_cmd: Option<IpcCommand>,
+    fallback_cmd: Option<IpcCommand>,
+) -> Result<()> {
     let config = Config::load().context("failed to load NoteSpdy configuration")?;
     let (ipc_tx, ipc_rx) = async_channel::unbounded();
     let sock = socket_path();
 
-    let _ipc_server = match IpcServer::bind(sock.clone(), ipc_tx) {
+    let _ipc_server = match IpcServer::bind(sock.clone(), ipc_tx.clone()) {
         Ok(server) => server,
         Err(bind_err) => {
             if let Some(cmd) = fallback_cmd
@@ -73,12 +95,17 @@ fn start_daemon(start_visible: bool, fallback_cmd: Option<IpcCommand>) -> Result
         }
     };
 
+    if let Some(cmd) = initial_cmd {
+        let _ = ipc_tx.try_send(cmd);
+    }
+
     tracing::info!(
         socket = %sock.display(),
-        start_visible,
+        start_modal_visible,
+        ?initial_cmd,
         "NoteSpdy daemon started"
     );
-    ui::run_daemon_ui(config, ipc_rx, start_visible)
+    ui::run_daemon_ui(config, ipc_rx, start_modal_visible)
 }
 
 fn main() -> Result<()> {
@@ -91,34 +118,69 @@ fn main() -> Result<()> {
                 tracing::info!("NoteSpdy daemon is already running");
                 return Ok(());
             }
-            start_daemon(false, Some(IpcCommand::Ping))
+            start_daemon(false, None, Some(IpcCommand::Ping))
         }
         Some(Commands::Hide(args)) => {
-            let _ = args.modal;
-            if !try_send_command(&IpcCommand::HideModal)? {
-                tracing::debug!("No running NoteSpdy daemon to hide");
+            let cmd = if args.is_quick() {
+                IpcCommand::HideQuick
+            } else {
+                IpcCommand::HideModal
+            };
+            if !try_send_command(&cmd)? {
+                tracing::debug!(?cmd, "No running NoteSpdy daemon to hide");
             }
             Ok(())
         }
         Some(Commands::Show(args)) => {
-            let _ = args.modal;
-            if try_send_command(&IpcCommand::ShowModal)? {
-                return Ok(());
+            if args.is_quick() {
+                if try_send_command(&IpcCommand::ShowQuick)? {
+                    return Ok(());
+                }
+                start_daemon(
+                    false,
+                    Some(IpcCommand::ShowQuick),
+                    Some(IpcCommand::ShowQuick),
+                )
+            } else {
+                if try_send_command(&IpcCommand::ShowModal)? {
+                    return Ok(());
+                }
+                start_daemon(true, None, Some(IpcCommand::ShowModal))
             }
-            start_daemon(true, Some(IpcCommand::ShowModal))
         }
         Some(Commands::Toggle(args)) => {
-            let _ = args.modal;
-            if try_send_command(&IpcCommand::ToggleModal)? {
+            if args.is_quick() {
+                if try_send_command(&IpcCommand::ToggleQuick)? {
+                    return Ok(());
+                }
+                start_daemon(
+                    false,
+                    Some(IpcCommand::ShowQuick),
+                    Some(IpcCommand::ToggleQuick),
+                )
+            } else {
+                if try_send_command(&IpcCommand::ToggleModal)? {
+                    return Ok(());
+                }
+                start_daemon(true, None, Some(IpcCommand::ToggleModal))
+            }
+        }
+        Some(Commands::New(args)) => {
+            let _ = args.quick;
+            if try_send_command(&IpcCommand::NewQuick)? {
                 return Ok(());
             }
-            start_daemon(true, Some(IpcCommand::ToggleModal))
+            start_daemon(
+                false,
+                Some(IpcCommand::NewQuick),
+                Some(IpcCommand::NewQuick),
+            )
         }
         None => {
             if try_send_command(&IpcCommand::ToggleModal)? {
                 return Ok(());
             }
-            start_daemon(true, Some(IpcCommand::ToggleModal))
+            start_daemon(true, None, Some(IpcCommand::ToggleModal))
         }
     }
 }

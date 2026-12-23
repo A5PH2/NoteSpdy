@@ -22,6 +22,10 @@ pub enum IpcCommand {
     ToggleModal,
     ShowModal,
     HideModal,
+    ToggleQuick,
+    ShowQuick,
+    HideQuick,
+    NewQuick,
     Ping,
 }
 
@@ -31,15 +35,23 @@ impl IpcCommand {
             Self::ToggleModal => "toggle\n",
             Self::ShowModal => "show\n",
             Self::HideModal => "hide\n",
+            Self::ToggleQuick => "toggle-quick\n",
+            Self::ShowQuick => "show-quick\n",
+            Self::HideQuick => "hide-quick\n",
+            Self::NewQuick => "new-quick\n",
             Self::Ping => "ping\n",
         }
     }
 
     fn parse(line: &str) -> Option<Self> {
         match line.trim() {
-            "toggle" => Some(Self::ToggleModal),
-            "show" => Some(Self::ShowModal),
-            "hide" => Some(Self::HideModal),
+            "toggle" | "toggle-modal" => Some(Self::ToggleModal),
+            "show" | "show-modal" => Some(Self::ShowModal),
+            "hide" | "hide-modal" => Some(Self::HideModal),
+            "toggle-quick" => Some(Self::ToggleQuick),
+            "show-quick" => Some(Self::ShowQuick),
+            "hide-quick" => Some(Self::HideQuick),
+            "new-quick" => Some(Self::NewQuick),
             "ping" => Some(Self::Ping),
             _ => None,
         }
