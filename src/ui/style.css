@@ -1,0 +1,309 @@
+/* NoteSpdy — Estética oscura, translúcida y minimalista (cero colores pasteles, GTK4 válido) */
+
+window.notespdy-window {
+    background-color: rgba(16, 17, 21, 0.90);
+    color: #e4e6eb;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.notespdy-root {
+    background-color: transparent;
+}
+
+/* Cabeceras compactas */
+.notespdy-topbar {
+    background-color: rgba(255, 255, 255, 0.02);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 12px 16px;
+}
+
+/* Buscador */
+.notespdy-search {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: #eceef2;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 3px 10px;
+    min-height: 32px;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-search:focus-within {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+/* Pastillas de filtro y selector de tipografía */
+.notespdy-pill-btn {
+    background-color: rgba(255, 255, 255, 0.04);
+    color: rgba(210, 214, 222, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    padding: 4px 12px;
+    min-height: 28px;
+    font-size: 12px;
+    font-weight: 500;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-pill-btn:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+    color: #f4f5f7;
+}
+
+.notespdy-pill-btn:checked {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+/* Botones de icono y acción sobrios */
+.notespdy-icon-btn {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: rgba(220, 224, 232, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 10px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 9px;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.notespdy-add-btn {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 10px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 16px;
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-add-btn:hover {
+    background-color: rgba(255, 255, 255, 0.19);
+    border-color: rgba(255, 255, 255, 0.30);
+}
+
+/* Cuadrícula de tarjetas del Dashboard */
+.notespdy-dashboard-scroll {
+    background-color: transparent;
+}
+
+.notespdy-flowbox {
+    background-color: transparent;
+    padding: 16px;
+}
+
+.notespdy-flowbox flowboxchild {
+    background-color: transparent;
+    padding: 0;
+    border: none;
+}
+
+button.notespdy-card {
+    background-color: rgba(26, 28, 35, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 14px 16px;
+    min-height: 138px;
+    color: #e4e6eb;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+button.notespdy-card:hover {
+    background-color: rgba(36, 39, 48, 0.88);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+button.notespdy-card:active {
+    background-color: rgba(44, 48, 58, 0.92);
+}
+
+.notespdy-card-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #f2f4f8;
+}
+
+.notespdy-pin-tag {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    color: rgba(235, 238, 244, 0.86);
+    background-color: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    padding: 2px 7px;
+}
+
+.notespdy-card-preview {
+    font-size: 12px;
+    color: rgba(186, 192, 204, 0.78);
+}
+
+.notespdy-card-date {
+    font-size: 11px;
+    color: rgba(148, 154, 168, 0.72);
+}
+
+/* Editor enfocado (100% del modal) */
+.notespdy-title-entry {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #f4f5f8;
+    font-size: 16px;
+    font-weight: 600;
+    padding: 4px 8px;
+    min-height: 32px;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-title-entry:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+.notespdy-title-entry:focus {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.20);
+}
+
+.notespdy-header-btn {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: rgba(218, 222, 230, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 4px 12px;
+    min-height: 28px;
+    font-size: 12px;
+    font-weight: 500;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-header-btn:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+    color: #ffffff;
+}
+
+.notespdy-header-btn:checked {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+
+.notespdy-danger-confirm {
+    background-color: rgba(178, 46, 46, 0.28);
+    border-color: rgba(210, 74, 74, 0.54);
+    color: #f2d8d8;
+}
+
+.notespdy-danger-confirm:hover {
+    background-color: rgba(196, 54, 54, 0.38);
+    border-color: rgba(226, 86, 86, 0.68);
+    color: #ffffff;
+}
+
+.notespdy-status-label {
+    font-size: 11px;
+    color: rgba(164, 170, 184, 0.76);
+    padding: 0 6px;
+    transition: color 150ms ease;
+}
+
+.notespdy-status-saving {
+    color: rgba(222, 226, 234, 0.90);
+}
+
+.notespdy-status-error {
+    color: #d48989;
+}
+
+.notespdy-editor-scroll {
+    background-color: transparent;
+}
+
+textview.notespdy-editor,
+textview.notespdy-editor text {
+    background-color: transparent;
+    color: #e4e6eb;
+}
+
+textview.notespdy-editor text selection {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+/* Vista de ajustes inline y estado vacío / onboarding */
+.notespdy-section-card {
+    background-color: rgba(26, 28, 35, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 18px 20px;
+}
+
+.notespdy-section-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f0f2f6;
+}
+
+.notespdy-section-desc {
+    font-size: 12px;
+    color: rgba(176, 182, 196, 0.78);
+}
+
+.notespdy-empty-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: #eff1f5;
+}
+
+.notespdy-empty-desc {
+    font-size: 12px;
+    color: rgba(172, 178, 192, 0.76);
+}
+
+.notespdy-primary-btn {
+    background-color: rgba(255, 255, 255, 0.13);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    padding: 7px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.notespdy-primary-btn:hover {
+    background-color: rgba(255, 255, 255, 0.20);
+    border-color: rgba(255, 255, 255, 0.32);
+}
+
+/* Scrollbars discretas */
+scrollbar {
+    background-color: transparent;
+}
+
+scrollbar slider {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    min-width: 5px;
+    min-height: 5px;
+    transition: background-color 150ms ease;
+}
+
+scrollbar slider:hover {
+    background-color: rgba(255, 255, 255, 0.26);
+}

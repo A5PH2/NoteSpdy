@@ -1,0 +1,23 @@
+[package]
+name = "notespdy"
+version = "0.1.0"
+edition = "2024"
+description = "Native fast notes and contextual manager for Hyprland/Wayland with Obsidian vault sync"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+gtk4 = { version = "0.11", features = ["v4_14"] }
+gtk4-layer-shell = "0.9"
+notify = "7"
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+sourceview5 = "0.11"
+tempfile = "3"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+walkdir = "2"
