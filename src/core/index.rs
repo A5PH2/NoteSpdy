@@ -11,6 +11,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::config::DEFAULT_QUICK_NOTES_DIR;
 use crate::core::note::{Note, parse_note};
+use crate::hyprland::{AppState, HyprContext};
 
 /// Filtro aplicable al listado de notas en la UI.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -20,6 +21,9 @@ pub enum NoteFilter {
     Recent,
     Pinned,
     Quick,
+    CurrentApp,
+    PendingFiles,
+    App(String),
     Tag(String),
 }
 
@@ -30,6 +34,9 @@ pub struct NoteSummary {
     pub rel_path: PathBuf,
     pub title: String,
     pub tags: Vec<String>,
+    pub apps: Vec<String>,
+    pub pending_files_count: usize,
+    pub total_files_count: usize,
     pub updated: Option<DateTime<FixedOffset>>,
     pub pinned: bool,
     pub quick: bool,
@@ -182,15 +189,30 @@ impl NoteIndex {
         self.notes.get_mut(path)
     }
 
-    /// Lista resúmenes filtrados por texto de búsqueda y `NoteFilter`.
-    /// Orden: fijadas primero (`pinned`), luego por fecha `updated` descendente.
+    /// Lista resúmenes filtrados por texto de búsqueda y `NoteFilter` sin contexto de Hyprland.
     pub fn list_filtered(&self, query: &str, filter: &NoteFilter) -> Vec<NoteSummary> {
+        self.list_filtered_with_context(query, filter, &HyprContext::default())
+    }
+
+    /// Lista resúmenes filtrados aplicando prioridad contextual de Hyprland:
+    /// 1) Fijadas (`pinned`),
+    /// 2) Vinculadas a la app activa (`AppState::Active`),
+    /// 3) Vinculadas a alguna app abierta (`AppState::Open`),
+    /// 4) Más recientes por `updated` descendente (y `title` ascendente en empate).
+    ///
+    /// En `NoteFilter::Recent`, ordena estrictamente por `updated` descendente.
+    pub fn list_filtered_with_context(
+        &self,
+        query: &str,
+        filter: &NoteFilter,
+        hypr: &HyprContext,
+    ) -> Vec<NoteSummary> {
         let query_norm = query.trim().to_lowercase();
 
         let mut summaries: Vec<NoteSummary> = self
             .notes
             .values()
-            .filter(|note| matches_filter(note, filter))
+            .filter(|note| matches_filter(note, filter, hypr))
             .filter(|note| matches_query(note, &query_norm))
             .map(note_to_summary)
             .collect();
@@ -199,8 +221,11 @@ impl NoteIndex {
             let primary = if matches!(filter, NoteFilter::Recent) {
                 compare_updated_desc(&a.updated, &b.updated)
             } else {
+                let rank_a = context_priority_rank(&a.apps, hypr);
+                let rank_b = context_priority_rank(&b.apps, hypr);
                 b.pinned
                     .cmp(&a.pinned)
+                    .then_with(|| rank_b.cmp(&rank_a))
                     .then_with(|| compare_updated_desc(&a.updated, &b.updated))
             };
 
@@ -219,6 +244,23 @@ impl NoteIndex {
             for tag in &note.meta.tags {
                 let key = tag.to_lowercase();
                 unique.entry(key).or_insert_with(|| tag.clone());
+            }
+        }
+        unique.into_values().collect()
+    }
+
+    /// Retorna todas las aplicaciones vinculadas únicas presentes en el índice (incluyendo apps cerradas),
+    /// ordenadas alfabéticamente.
+    pub fn all_linked_apps(&self) -> Vec<String> {
+        let mut unique: BTreeMap<String, String> = BTreeMap::new();
+        for note in self.notes.values() {
+            for app in &note.meta.notespdy_apps {
+                let trimmed = app.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let key = trimmed.to_lowercase();
+                unique.entry(key).or_insert_with(|| trimmed.to_string());
             }
         }
         unique.into_values().collect()
@@ -295,17 +337,41 @@ pub(crate) fn is_markdown_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn matches_filter(note: &Note, filter: &NoteFilter) -> bool {
+fn matches_filter(note: &Note, filter: &NoteFilter, hypr: &HyprContext) -> bool {
     match filter {
         NoteFilter::All | NoteFilter::Recent => true,
         NoteFilter::Pinned => note.meta.notespdy_pinned,
         NoteFilter::Quick => note.meta.notespdy_quick,
+        NoteFilter::CurrentApp => hypr.active_class.as_deref().is_some_and(|active| {
+            note.meta
+                .notespdy_apps
+                .iter()
+                .any(|app| app.eq_ignore_ascii_case(active))
+        }),
+        NoteFilter::PendingFiles => note.meta.notespdy_files.iter().any(|f| !f.done),
+        NoteFilter::App(target) => note
+            .meta
+            .notespdy_apps
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(target)),
         NoteFilter::Tag(target) => note
             .meta
             .tags
             .iter()
             .any(|tag| tag.eq_ignore_ascii_case(target)),
     }
+}
+
+fn context_priority_rank(apps: &[String], hypr: &HyprContext) -> u8 {
+    let mut best = 0u8;
+    for app in apps {
+        match hypr.state_for(app) {
+            AppState::Active => return 2,
+            AppState::Open { .. } => best = best.max(1),
+            AppState::Inactive => {}
+        }
+    }
+    best
 }
 
 fn matches_query(note: &Note, query_lower: &str) -> bool {
@@ -324,6 +390,14 @@ fn matches_query(note: &Note, query_lower: &str) -> bool {
     {
         return true;
     }
+    if note
+        .meta
+        .notespdy_apps
+        .iter()
+        .any(|app| app.to_lowercase().contains(query_lower))
+    {
+        return true;
+    }
     if note.body.to_lowercase().contains(query_lower) {
         return true;
     }
@@ -334,11 +408,17 @@ fn matches_query(note: &Note, query_lower: &str) -> bool {
 }
 
 fn note_to_summary(note: &Note) -> NoteSummary {
+    let pending_files_count = note.meta.notespdy_files.iter().filter(|f| !f.done).count();
+    let total_files_count = note.meta.notespdy_files.len();
+
     NoteSummary {
         path: note.path.clone(),
         rel_path: note.rel_path.clone(),
         title: note.display_title(),
         tags: note.meta.tags.clone(),
+        apps: note.meta.notespdy_apps.clone(),
+        pending_files_count,
+        total_files_count,
         updated: note.meta.updated,
         pinned: note.meta.notespdy_pinned,
         quick: note.meta.notespdy_quick,

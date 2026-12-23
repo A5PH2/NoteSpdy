@@ -7,11 +7,12 @@ pub mod watcher;
 
 pub use index::{NoteFilter, NoteIndex, NoteSummary};
 pub use note::{
-    Note, NoteFileRef, NoteMeta, content_hash, parse_note, serialize_note,
-    sync_title_from_filename_if_renamed,
+    Note, NoteFileRef, NoteMeta, PendingFile, abbreviate_home, content_hash, parse_note,
+    serialize_note, sync_title_from_filename_if_renamed,
 };
 pub use storage::{
-    SaveOutcome, atomic_write_file, create_note, delete_note, sanitize_title_filename,
-    save_and_sync_note, save_note,
+    DEFAULT_PREVIEW_MAX_BYTES, FilePreview, SaveOutcome, atomic_write_file, create_note,
+    delete_note, open_pending_file, open_pending_file_with, read_file_preview,
+    sanitize_title_filename, save_and_sync_note, save_note,
 };
 pub use watcher::{VaultEvent, VaultWatcher};

@@ -13,6 +13,7 @@ pub const DEFAULT_AUTOSAVE_DEBOUNCE_MS: u64 = 500;
 pub const DEFAULT_SCOPE_TO_QUICK_DIR: bool = true;
 pub const DEFAULT_FONT_FAMILY: &str = "system";
 pub const DEFAULT_FONT_SIZE: u32 = 14;
+pub const DEFAULT_FILE_OPENER: &str = "auto";
 
 fn default_quick_notes_dir() -> String {
     DEFAULT_QUICK_NOTES_DIR.to_string()
@@ -34,6 +35,10 @@ fn default_font_size() -> u32 {
     DEFAULT_FONT_SIZE
 }
 
+fn default_file_opener() -> String {
+    DEFAULT_FILE_OPENER.to_string()
+}
+
 /// Configuración persistente de NoteSpdy almacenada en `~/.config/notespdy/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -48,6 +53,8 @@ pub struct Config {
     pub font_family: String,
     #[serde(default = "default_font_size")]
     pub font_size: u32,
+    #[serde(default = "default_file_opener")]
+    pub file_opener: String,
 }
 
 impl Default for Config {
@@ -59,6 +66,7 @@ impl Default for Config {
             scope_to_quick_dir: default_scope_to_quick_dir(),
             font_family: default_font_family(),
             font_size: default_font_size(),
+            file_opener: default_file_opener(),
         }
     }
 }

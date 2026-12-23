@@ -1,15 +1,30 @@
 //! Persistencia atómica en disco para notas del vault.
 
-use std::fs;
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
 use chrono::Local;
 use tempfile::NamedTempFile;
 
 use crate::core::index::is_markdown_file;
-use crate::core::note::{Note, NoteMeta, content_hash, serialize_note};
+use crate::core::note::{Note, NoteMeta, abbreviate_home, content_hash, serialize_note};
+
+/// Límite por defecto (256 KiB) al leer archivos de texto/código para vista previa en la UI.
+pub const DEFAULT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
+
+/// Resultado de lectura segura de un archivo para vista previa embebida en la UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilePreview {
+    pub file_name: String,
+    pub display_path: String,
+    pub expanded_path: PathBuf,
+    pub content: String,
+    pub truncated: bool,
+    pub is_binary: bool,
+}
 
 /// Resultado de guardar una nota y sincronizar su nombre de archivo `.md` con `meta.title`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +190,236 @@ pub fn delete_note(path: &Path) -> Result<()> {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).with_context(|| format!("failed to delete note {}", path.display())),
     }
+}
+
+/// Abre un archivo pendiente vinculado usando el selector automático (`xdg-open`).
+pub fn open_pending_file(raw_path: &str) -> Result<()> {
+    open_pending_file_with(raw_path, crate::config::DEFAULT_FILE_OPENER)
+}
+
+/// Abre un archivo pendiente vinculado usando `file_opener` (`"auto"` -> `xdg-open`,
+/// o un comando personalizado como `"zeditor"`, `"code --reuse-window"`, etc.) sin invocar shell.
+pub fn open_pending_file_with(raw_path: &str, file_opener: &str) -> Result<()> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("La ruta del archivo está vacía");
+    }
+
+    let expanded = crate::config::expand_tilde(trimmed);
+    if !expanded.exists() {
+        anyhow::bail!("El archivo no existe: {}", expanded.display());
+    }
+
+    let opener_trimmed = file_opener.trim();
+    let (program, args) =
+        if opener_trimmed.is_empty() || opener_trimmed.eq_ignore_ascii_case("auto") {
+            ("xdg-open".to_string(), Vec::new())
+        } else {
+            let tokens = parse_command_tokens(opener_trimmed)?;
+            if let Some((first, rest)) = tokens.split_first() {
+                (first.clone(), rest.to_vec())
+            } else {
+                ("xdg-open".to_string(), Vec::new())
+            }
+        };
+
+    match Command::new(&program)
+        .args(&args)
+        .arg(&expanded)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            anyhow::bail!("No se encontró el comando '{}' en PATH", program);
+        }
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "No se pudo ejecutar '{}' para {}",
+                program,
+                expanded.display()
+            )
+        }),
+    }
+}
+
+/// Lee de forma segura una vista previa de un archivo de texto/código hasta `max_bytes`.
+/// Detecta archivos binarios buscando bytes NUL en los primeros 8192 bytes y respeta límites UTF-8 al truncar.
+pub fn read_file_preview(raw_path: &str, max_bytes: usize) -> Result<FilePreview> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("La ruta del archivo está vacía");
+    }
+
+    let expanded = crate::config::expand_tilde(trimmed);
+    if !expanded.exists() {
+        anyhow::bail!("El archivo no existe: {}", expanded.display());
+    }
+    if !expanded.is_file() {
+        anyhow::bail!("La ruta no es un archivo regular: {}", expanded.display());
+    }
+
+    let display_path = abbreviate_home(&expanded.to_string_lossy());
+    let file_name = expanded
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| display_path.clone());
+
+    let limit = max_bytes.saturating_add(1);
+    let file = File::open(&expanded)
+        .with_context(|| format!("No se pudo abrir el archivo {}", expanded.display()))?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("No se pudo leer el archivo {}", expanded.display()))?;
+
+    let binary_sample = bytes.len().min(8192);
+    if bytes[..binary_sample].contains(&0u8) {
+        return Ok(FilePreview {
+            file_name,
+            display_path,
+            expanded_path: expanded,
+            content: String::new(),
+            truncated: false,
+            is_binary: true,
+        });
+    }
+
+    let truncated = bytes.len() > max_bytes;
+    let slice = if truncated {
+        &bytes[..max_bytes]
+    } else {
+        &bytes[..]
+    };
+    let content = decode_utf8_preview(slice, truncated);
+
+    Ok(FilePreview {
+        file_name,
+        display_path,
+        expanded_path: expanded,
+        content,
+        truncated,
+        is_binary: false,
+    })
+}
+
+fn decode_utf8_preview(slice: &[u8], truncated: bool) -> String {
+    let safe_slice = if truncated {
+        trim_incomplete_utf8_tail(slice)
+    } else {
+        slice
+    };
+    String::from_utf8_lossy(safe_slice).into_owned()
+}
+
+fn trim_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
+    if bytes.is_empty() {
+        return bytes;
+    }
+    // Retrocede hasta 3 bytes si el final contiene un carácter UTF-8 multibyte cortado.
+    let len = bytes.len();
+    let max_back = len.min(4);
+    for back in 1..=max_back {
+        let start = len - back;
+        let b = bytes[start];
+        if (b & 0b1100_0000) != 0b1000_0000 {
+            let expected_len = if b < 0x80 {
+                1
+            } else if (b & 0b1110_0000) == 0b1100_0000 {
+                2
+            } else if (b & 0b1111_0000) == 0b1110_0000 {
+                3
+            } else if (b & 0b1111_1000) == 0b1111_0000 {
+                4
+            } else {
+                return bytes;
+            };
+            if back < expected_len {
+                return &bytes[..start];
+            }
+            return bytes;
+        }
+    }
+    bytes
+}
+
+fn parse_command_tokens(input: &str) -> Result<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escaped = true,
+                _ => current.push(ch),
+            }
+            has_token = true;
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            '\\' => {
+                escaped = true;
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            c => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+
+    if in_single || in_double {
+        anyhow::bail!("Comillas sin cerrar en el comando de apertura: '{}'", input);
+    }
+    if escaped {
+        current.push('\\');
+    }
+    if has_token {
+        tokens.push(current);
+    }
+
+    Ok(tokens)
 }
 
 /// Crea una nueva nota `.md` única dentro de `vault_root/quick_notes_dir` con frontmatter YAML válido

@@ -18,6 +18,9 @@ pub struct NoteFileRef {
     pub done: bool,
 }
 
+/// Alias semántico para archivos pendientes vinculados a una nota.
+pub type PendingFile = NoteFileRef;
+
 /// Metadatos del frontmatter YAML de una nota.
 /// Cualquier propiedad YAML desconocida (p. ej. de plugins de Obsidian) se preserva en `extra`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -120,6 +123,26 @@ pub fn sync_title_from_filename_if_renamed(note: &mut Note, previous_stem: Optio
             }
         }
     }
+}
+
+/// Abrevia el prefijo del directorio home del usuario a `~` para visualización compacta en la UI.
+pub fn abbreviate_home(path: &str) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Some(home_str) = home.to_str()
+    {
+        let home_trimmed = home_str.trim_end_matches('/');
+        if !home_trimmed.is_empty() {
+            if path == home_trimmed {
+                return "~".to_string();
+            }
+            if let Some(rest) = path.strip_prefix(home_trimmed)
+                && rest.starts_with('/')
+            {
+                return format!("~{rest}");
+            }
+        }
+    }
+    path.to_string()
 }
 
 /// Hash determinista FNV-1a de 64 bits para detectar cambios reales y evitar bucles con el File Watcher.

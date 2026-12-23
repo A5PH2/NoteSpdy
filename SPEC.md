@@ -11,6 +11,7 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - `autosave_debounce_ms`: `500`
   - `font_family`: familia tipográfica opcional para el editor (default: `"system"`, permitiendo configurar fuentes como `"Hack"`, `"Hack Nerd Font"`, `"JetBrains Mono"`, etc., con fallback limpio si no está instalada).
   - `font_size`: tamaño de fuente del editor en píxeles (default: `14`).
+  - `file_opener`: comando opcional para abrir archivos pendientes (default: `"auto"`, que usa `xdg-open`; acepta comandos como `"zeditor"`, `"code"`, `"kitty"`, etc., ejecutados sin shell).
 - **Sincronización bidireccional de título y nombre de archivo `.md`:**
   - Al editar el título en NoteSpdy (tras debounce, al perder foco o al presionar `Enter`), se actualiza `title` en el frontmatter YAML y se renombra atómicamente el archivo `.md` en disco al título sanitizado (resolviendo colisiones con sufijos ` (2)`, ` (3)`), actualizando el índice sin duplicados.
   - Si Obsidian renombra un archivo `.md`, al recargarlo NoteSpdy adopta el nuevo nombre del archivo como título si estaba vacío o coincidía con el nombre anterior.
@@ -39,3 +40,20 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - **Dashboard (`dashboard`):** Barra superior compacta (buscador `Ctrl+F`, filtros `Todas / Fijadas / Recientes`, botón `⚙` hacia ajustes inline, botón `+` / `Ctrl+N` y botón discreto `×` para ocultar con el mouse) + cuadrícula responsive (`gtk4::FlowBox`) de tarjetas oscuras translúcidas con título, indicador minimalista de fijada, vista previa de 3–4 líneas y fecha de modificación.
   - **Editor enfocado (`editor`):** Ocupa el 100% del modal sin barra lateral. Cabecera minimalista (`←`, título editable sincronizado con el nombre del archivo `.md`, fijar, eliminar con confirmación rápida, estado de guardado) y editor `GtkSourceView 5` limpio.
   - **Cierre y navegación por teclado garantizados:** `Ctrl+N` crea nota y salta al editor; `Ctrl+W` y `close-request` (`SUPER+Q`) guardan cambios pendientes y ocultan la ventana sin cerrar el daemon; `Esc` en Editor/Ajustes guarda y vuelve al Dashboard; `Esc` en Dashboard limpia el buscador si tiene texto o oculta el modal inmediatamente si está vacío.
+
+## 3. Remarcado Contextual por Aplicación y Archivos Pendientes (Fase 2)
+
+- **Hyprland IPC (`src/hyprland/`):**
+  - Conexión directa 100% Rust al socket Unix `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock` (fallback `/tmp/hypr/...`) en hilo en segundo plano para consultar `j/activewindow` y `j/clients`. Degradación limpia a estado vacío si Hyprland no está disponible.
+  - Captura de snapshot `HyprContext` **antes** de mostrar la ventana (`window.present()`), ignorando `class == "notespdy"`, resolviendo 3 estados (case-insensitive):
+    - `AppState::Active`: aplicación enfocada justo antes de abrir NoteSpdy.
+    - `AppState::Open { workspaces: Vec<i32> }`: aplicación abierta en segundo plano y sus workspaces.
+    - `AppState::Inactive`: aplicación cerrada actualmente.
+  - Escáner de aplicaciones instaladas (`src/hyprland/desktop.rs`) con caché en memoria sobre `/usr/share/applications` y `~/.local/share/applications` (`Name`, `StartupWMClass`, `Icon`, con fallback al nombre base, omitiendo `NoDisplay=true`), exponiendo `resolve_app_meta(class)` para mostrar íconos reales y nombres legibles en tarjetas, barra superior y editor.
+- **Prioridad y filtros en Dashboard:**
+  - Filtros `Todas`, `App actual`, `Pendientes`, `Fijadas`, `Recientes` y filtro por aplicación específica (incluyendo apps cerradas/inactivas).
+  - Ordenamiento por defecto (`Todas`): 1) fijadas, 2) vinculadas a app `Active`, 3) vinculadas a apps `Open`, 4) más recientes por `updated`.
+  - Chips de estado visual con ícono real de la app (Activa / Abierta + `WS N` / Inactiva), badge discreto de archivos pendientes (`N pendientes`) y botones rápidos de ícono (Pin / Eliminar) con modal de confirmación centrado.
+- **Metadatos, Archivos Pendientes y Vista Previa de Código en Editor:**
+  - Franja minimalista bajo la cabecera con chips (ícono + nombre legible + `×`), selector `+ App` con buscador y botón toggle `Archivos (N)` que despliega el cajón de Archivos Pendientes (`gtk4::Revealer`, `180ms`) en la parte superior, inmediatamente debajo de la franja de metadatos.
+  - Cada archivo pendiente (`notespdy_files`: `path`, `done`) permite marcar completado, abrir vista previa rápida de código de solo lectura (overlay estilo Spacedrive con `GtkSourceView 5`, números de línea, detección de lenguaje y lectura segura con límite de 256 KiB / detección binaria), abrir con `file_opener` (`auto` → `xdg-open` o editor configurado sin shell), copiar ruta al portapapeles, eliminar enlace o agregar rutas (teclado `Enter` o `gtk4::FileDialog`).
