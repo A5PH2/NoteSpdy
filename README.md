@@ -1,14 +1,18 @@
 <p align="center">
-  <img src="assets/logo.png" alt="NoteSpdy" width="96" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-dark.png" />
+    <img src="assets/logo.png" alt="NoteSpdy" width="96" />
+  </picture>
 </p>
 
 # NoteSpdy
 
 Aplicación nativa de notas rápidas y gestor contextual para **Hyprland / Wayland**, escrita en **Rust** con **GTK4 (`gtk4-rs`)**, **GtkSourceView 5 (`sourceview5`)** y **`gtk4-layer-shell`**, sincronizada directamente sobre un vault local de **Obsidian**.
 
-## Estado Actual: Fase 3A (Modal Completo + Contexto/Archivos + Panel Rápido `--quick`)
+## Estado Actual: Fase 3 Completada (Modal Completo + Contexto/Archivos + Panel Rápido `--quick` + Caelestia OSD)
 
-Funcionalidades implementadas hasta la Fase 3A:
+Funcionalidades implementadas (Fases 1–3):
 
 - **Panel lateral de Notas Rápidas (`--quick`, `380×460`, `gtk4-layer-shell`)**:
   - Anclado al borde derecho (`Edge::Right`, centrado verticalmente) con `Layer::Overlay`, **`KeyboardMode::OnDemand`** (nunca bloquea el teclado del resto del sistema) y margen derecho configurable `quick_right_margin` (default `64` px) para no encimarse con el OSD de volumen/brillo.
@@ -66,7 +70,18 @@ cargo test
 cargo build --release
 ```
 
-El binario compilado queda en `target/release/notespdy`. También puedes instalar la plantilla de lanzador incluida en [integrations/desktop/notespdy.desktop](integrations/desktop/notespdy.desktop) en `~/.local/share/applications/`.
+El binario compilado queda en `target/release/notespdy`. Para instalarlo en tu usuario y que tanto Hyprland como Caelestia lo encuentren tras reiniciar:
+
+```bash
+install -Dm755 target/release/notespdy ~/.local/bin/notespdy
+install -Dm644 integrations/desktop/notespdy.desktop ~/.local/share/applications/notespdy.desktop
+```
+
+## Integración con Caelestia (OSD derecho)
+
+NoteSpdy incluye un snippet nativo para añadir un botón circular (`edit_note`) justo arriba del control de volumen en el OSD derecho de **Caelestia** (clic izquierdo: `--quick`, clic derecho: `--modal`). Consulta la guía paso a paso y el procedimiento de rollback en [integrations/caelestia/README.md](integrations/caelestia/README.md).
+
+> **Autostart del daemon:** asegúrate de incluir `notespdy daemon` en tu autostart de Hyprland (`exec-once = notespdy daemon` o en `hyprland.lua`) para que el botón del OSD y los atajos de teclado respondan al instante al iniciar sesión.
 
 ## Uso
 

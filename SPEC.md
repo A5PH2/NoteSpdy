@@ -59,7 +59,7 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - Franja minimalista bajo la cabecera con chips (ícono + nombre legible + `×`), selector `+ App` con buscador y botón toggle `Archivos (N)` que despliega el cajón de Archivos Pendientes (`gtk4::Revealer`, `180ms`) en la parte superior, inmediatamente debajo de la franja de metadatos.
   - Cada archivo pendiente (`notespdy_files`: `path`, `done`) permite marcar completado, abrir vista previa rápida de código de solo lectura (overlay estilo Spacedrive con `GtkSourceView 5`, números de línea, detección de lenguaje y lectura segura con límite de 256 KiB / detección binaria), abrir con `file_opener` (`auto` → `xdg-open` o editor configurado sin shell), copiar ruta al portapapeles, eliminar enlace o agregar rutas (teclado `Enter` o `gtk4::FileDialog`).
 
-## 4. Panel Lateral de Notas Rápidas (`--quick`) y Logo (Fase 3A)
+## 4. Panel Lateral de Notas Rápidas (`--quick`), Logo e Integración Caelestia (Fase 3 — Completada)
 
 - **Comandos CLI / IPC:**
   - `notespdy toggle --quick`, `notespdy show --quick`, `notespdy hide --quick` y `notespdy new --quick` (crea una nota rápida nueva en disco al instante y abre el panel con foco en el editor).
@@ -71,6 +71,7 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
 - **Interfaz multi-nota ágil:**
   - Cabecera compacta con selector para alternar notas rápidas, indicador de app activa, botón `+` (`Ctrl+N`), pin (`view-pin-symbolic`), botón Expandir al Modal (guarda, oculta `--quick` y abre `--modal` en esa nota) y botón `×`.
   - Título editable sincronizado con el nombre del `.md`, indicador sutil de guardado y editor `GtkSourceView 5` con autoguardado debounced. `Esc` y `Ctrl+W` guardan y ocultan `--quick`.
-- **Identidad visual y `.desktop`:**
-  - `assets/logo.png` embebido para la pantalla de bienvenida del primer arranque y la cabecera discreta de Ajustes (`⚙`) junto a `NoteSpdy` y la versión del crate.
+- **Identidad visual, `.desktop` e integración Caelestia:**
+  - `assets/logo.png` en blanco puro (`#FFFFFF`) preservando transparencia (para la app y GitHub modo oscuro) y `assets/logo-dark.png` (original oscuro para GitHub modo claro), embebido en bienvenida y cabecera de Ajustes (`⚙`) junto a `NoteSpdy` y la versión del crate.
   - Plantilla `integrations/desktop/notespdy.desktop` para lanzadores de aplicaciones.
+  - Integración reutilizable en `integrations/caelestia/` (`osd-button.qml` + `README.md`) añadiendo el botón circular nativo `edit_note` arriba del control de volumen en el OSD derecho de Caelestia (clic izquierdo: `--quick`, clic derecho: `--modal`, con fallback a `$HOME/.local/bin/notespdy`).
