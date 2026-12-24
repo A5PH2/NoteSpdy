@@ -12,7 +12,9 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - `font_family`: familia tipográfica opcional para el editor (default: `"system"`, permitiendo configurar fuentes como `"Hack"`, `"Hack Nerd Font"`, `"JetBrains Mono"`, etc., con fallback limpio si no está instalada).
   - `font_size`: tamaño de fuente del editor en píxeles (default: `14`).
   - `file_opener`: comando opcional para abrir archivos pendientes (default: `"auto"`, que usa `xdg-open`; acepta comandos como `"zeditor"`, `"code"`, `"kitty"`, etc., ejecutados sin shell).
-  - `quick_right_margin`: margen derecho en píxeles para el panel lateral `--quick` (default: `64`, para separarlo del OSD derecho de volumen/brillo sin encimarse).
+  - `quick_right_margin`: margen derecho en píxeles para el panel lateral `--quick` (default: `16`, ya que el OSD de Caelestia se oculta automáticamente al abrir NoteSpdy).
+  - `theme_mode`: modo de diseño (`"classic"` por defecto o `"dynamic"` adaptativo al wallpaper de Caelestia con recarga en caliente vía `ThemeWatcher` y fallback cristal oscuro translúcido).
+  - `caelestia_scheme_path`: ruta opcional al `scheme.json` de Caelestia (por defecto `$XDG_STATE_HOME/caelestia/scheme.json` / `~/.local/state/caelestia/scheme.json`).
 - **Sincronización bidireccional de título y nombre de archivo `.md`:**
   - Al editar el título en NoteSpdy (tras debounce, al perder foco o al presionar `Enter`), se actualiza `title` en el frontmatter YAML y se renombra atómicamente el archivo `.md` en disco al título sanitizado (resolviendo colisiones con sufijos ` (2)`, ` (3)`), actualizando el índice sin duplicados.
   - Si Obsidian renombra un archivo `.md`, al recargarlo NoteSpdy adopta el nuevo nombre del archivo como título si estaba vacío o coincidía con el nombre anterior.
@@ -67,7 +69,7 @@ Aplicación nativa de notas rápidas y gestor contextual para Hyprland/Wayland e
   - `--modal` y `--quick` comparten una sola instancia de `NoteIndex`, `VaultWatcher`, configuración y worker FIFO de I/O; cualquier edición o creación se sincroniza al instante entre ambas vistas sin duplicar watchers.
   - Exclusividad limpia: abrir `--quick` guarda y oculta `--modal` si estaba visible, y viceversa.
 - **Capa segura `gtk4-layer-shell` (`src/ui/quick.rs`):**
-  - Tamaño compacto (`380×460`), `Layer::Overlay`, **`KeyboardMode::OnDemand`** (prohibido `KeyboardMode::Exclusive`), anclada únicamente a `Edge::Right` (centrada verticalmente) con margen derecho `quick_right_margin` (default `64`), y fallback automático a ventana flotante estándar si el compositor no soporta `layer-shell`.
+  - Tamaño compacto (`380×460`), `Layer::Overlay`, **`KeyboardMode::OnDemand`** (prohibido `KeyboardMode::Exclusive`), anclada únicamente a `Edge::Right` (centrada verticalmente) con margen derecho `quick_right_margin` (default `16`), y fallback automático a ventana flotante estándar si el compositor no soporta `layer-shell`.
 - **Interfaz multi-nota ágil:**
   - Cabecera compacta con selector para alternar notas rápidas, indicador de app activa, botón `+` (`Ctrl+N`), pin (`view-pin-symbolic`), botón Expandir al Modal (guarda, oculta `--quick` y abre `--modal` en esa nota) y botón `×`.
   - Título editable sincronizado con el nombre del `.md`, indicador sutil de guardado y editor `GtkSourceView 5` con autoguardado debounced. `Esc` y `Ctrl+W` guardan y ocultan `--quick`.

@@ -19,6 +19,7 @@ StyledRect {
 
         onClicked: event => {
             const arg = event.button === Qt.RightButton ? "--modal" : "--quick";
+            root.screenState.osd = false;
             Quickshell.execDetached([
                 "sh",
                 "-c",

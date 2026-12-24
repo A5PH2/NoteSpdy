@@ -3,6 +3,7 @@
 pub mod index;
 pub mod note;
 pub mod storage;
+pub mod theme;
 pub mod watcher;
 
 pub use index::{NoteFilter, NoteIndex, NoteSummary};
@@ -15,4 +16,5 @@ pub use storage::{
     delete_note, open_pending_file, open_pending_file_with, read_file_preview,
     sanitize_title_filename, save_and_sync_note, save_note,
 };
+pub use theme::{DynamicPalette, Rgb, ThemeWatcher, build_dynamic_css};
 pub use watcher::{VaultEvent, VaultWatcher};

@@ -2,8 +2,10 @@
 
 Esta guía añade un botón circular minimalista (`edit_note`) justo arriba del control de volumen en el OSD derecho de **Caelestia**, reutilizando exactamente los mismos tokens visuales, colores del tema activo (`Colours.palette`), `StateLayer` y `MaterialIcon` del OSD.
 
-- **Clic izquierdo:** `notespdy toggle --quick` (panel lateral derecho de notas rápidas).
-- **Clic derecho:** `notespdy toggle --modal` (Dashboard + Editor completo).
+- **Clic izquierdo:** `notespdy toggle --quick` (panel lateral derecho de notas rápidas) y oculta automáticamente el OSD (`root.screenState.osd = false`).
+- **Clic derecho:** `notespdy toggle --modal` (Dashboard + Editor completo) y oculta automáticamente el OSD.
+
+> Como el OSD se oculta automáticamente al abrir NoteSpdy, el margen derecho por defecto del panel `--quick` (`quick_right_margin`) es de `16` px (configurable en `~/.config/notespdy/config.toml`).
 
 ## 1. Preparar binario y autostart del daemon
 

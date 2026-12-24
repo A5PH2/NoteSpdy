@@ -14,7 +14,16 @@ pub const DEFAULT_SCOPE_TO_QUICK_DIR: bool = true;
 pub const DEFAULT_FONT_FAMILY: &str = "system";
 pub const DEFAULT_FONT_SIZE: u32 = 14;
 pub const DEFAULT_FILE_OPENER: &str = "auto";
-pub const DEFAULT_QUICK_RIGHT_MARGIN: i32 = 64;
+pub const DEFAULT_QUICK_RIGHT_MARGIN: i32 = 16;
+
+/// Modo visual de NoteSpdy: `classic` (oscuro minimalista) o `dynamic` (paleta Material You de Caelestia).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Classic,
+    Dynamic,
+}
 
 fn default_quick_notes_dir() -> String {
     DEFAULT_QUICK_NOTES_DIR.to_string()
@@ -62,6 +71,10 @@ pub struct Config {
     pub file_opener: String,
     #[serde(default = "default_quick_right_margin")]
     pub quick_right_margin: i32,
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub caelestia_scheme_path: Option<String>,
 }
 
 impl Default for Config {
@@ -75,6 +88,8 @@ impl Default for Config {
             font_size: default_font_size(),
             file_opener: default_file_opener(),
             quick_right_margin: default_quick_right_margin(),
+            theme_mode: ThemeMode::default(),
+            caelestia_scheme_path: None,
         }
     }
 }
@@ -149,6 +164,35 @@ impl Config {
                 .map(expand_tilde)
                 .unwrap_or_else(|| p.clone())
         })
+    }
+
+    /// Resuelve la ruta al archivo `scheme.json` de Caelestia:
+    /// usa `caelestia_scheme_path` (con expansión de `~`) si está configurado y no vacío,
+    /// o `$XDG_STATE_HOME/caelestia/scheme.json` (fallback `$HOME/.local/state/caelestia/scheme.json`).
+    pub fn resolved_caelestia_scheme_path(&self) -> PathBuf {
+        if let Some(custom) = self
+            .caelestia_scheme_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return expand_tilde(custom);
+        }
+
+        if let Some(state_home) = std::env::var_os("XDG_STATE_HOME")
+            && !state_home.is_empty()
+        {
+            return PathBuf::from(state_home)
+                .join("caelestia")
+                .join("scheme.json");
+        }
+
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".local")
+            .join("state")
+            .join("caelestia")
+            .join("scheme.json")
     }
 
     /// Retorna la ruta raíz activa para escanear/vigilar notas:

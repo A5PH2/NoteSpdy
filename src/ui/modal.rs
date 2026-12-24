@@ -17,11 +17,12 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use sourceview5::prelude::*;
 
-use crate::config::Config;
+use crate::config::{Config, ThemeMode};
 use crate::core::{
-    DEFAULT_PREVIEW_MAX_BYTES, FilePreview, Note, NoteFilter, NoteIndex, NoteSummary, PendingFile,
-    VaultEvent, VaultWatcher, abbreviate_home, create_note, delete_note, open_pending_file_with,
-    parse_note, read_file_preview, sanitize_title_filename, save_and_sync_note,
+    DEFAULT_PREVIEW_MAX_BYTES, DynamicPalette, FilePreview, Note, NoteFilter, NoteIndex,
+    NoteSummary, PendingFile, ThemeWatcher, VaultEvent, VaultWatcher, abbreviate_home,
+    build_dynamic_css, create_note, delete_note, open_pending_file_with, parse_note,
+    read_file_preview, sanitize_title_filename, save_and_sync_note,
     sync_title_from_filename_if_renamed,
 };
 use crate::hyprland::{
@@ -95,6 +96,13 @@ enum IoJob {
     ReadFilePreview {
         path: String,
     },
+    ApplyTheme {
+        mode: ThemeMode,
+        scheme_path: PathBuf,
+    },
+    ReloadDynamicTheme {
+        scheme_path: PathBuf,
+    },
 }
 
 /// Mensajes internos enviados desde hilos de fondo hacia el hilo principal de GTK.
@@ -140,6 +148,7 @@ enum UiMessage {
         path: String,
         result: Result<FilePreview, String>,
     },
+    ThemeCssUpdated(String),
 }
 
 /// Estado compartido entre el worker de I/O y la UI para filtrar ecos propios de `VaultWatcher`.
@@ -214,12 +223,15 @@ pub(crate) struct UiWidgets {
     font_system_btn: gtk4::ToggleButton,
     font_hack_btn: gtk4::ToggleButton,
     font_mono_btn: gtk4::ToggleButton,
+    theme_classic_btn: gtk4::ToggleButton,
+    theme_dynamic_btn: gtk4::ToggleButton,
     opener_auto_btn: gtk4::ToggleButton,
     opener_zed_btn: gtk4::ToggleButton,
     opener_custom_sentinel: gtk4::ToggleButton,
     file_opener_entry: gtk4::Entry,
     file_opener_apply_btn: gtk4::Button,
-    // Tipografía dinámica
+    // Providers CSS dinámicos (tema + tipografía)
+    theme_css_provider: gtk4::CssProvider,
     font_css_provider: gtk4::CssProvider,
 }
 
@@ -260,10 +272,11 @@ pub fn build_modal_window(
 
     let (ui_tx, ui_rx) = async_channel::unbounded::<UiMessage>();
     let (watcher_tx, watcher_rx) = async_channel::unbounded::<VaultEvent>();
+    let (theme_tx, theme_rx) = async_channel::unbounded::<()>();
     let (io_tx, io_rx) = async_channel::unbounded::<IoJob>();
     let sync_tracker = Arc::new(Mutex::new(SyncTracker::default()));
 
-    spawn_io_worker(io_rx, ui_tx.clone(), Arc::clone(&sync_tracker));
+    spawn_io_worker(io_rx, ui_tx.clone(), theme_tx, Arc::clone(&sync_tracker));
 
     let widgets = create_widgets(app, &config);
     let quick_widgets = quick::create_quick_widgets(app, &config);
@@ -307,6 +320,7 @@ pub fn build_modal_window(
         Rc::clone(&state),
         watcher_rx,
     );
+    spawn_theme_event_loop(Rc::clone(&state), theme_rx);
     spawn_ipc_loop(
         widgets.clone(),
         quick_widgets.clone(),
@@ -316,6 +330,18 @@ pub fn build_modal_window(
 
     // Cargar caché de aplicaciones instaladas (.desktop) en el worker de I/O.
     enqueue_io(&state, IoJob::LoadInstalledApps);
+
+    // Si el usuario tiene activado el tema dinámico, aplicarlo y arrancar ThemeWatcher en el worker.
+    if config.theme_mode == ThemeMode::Dynamic {
+        let scheme_path = config.resolved_caelestia_scheme_path();
+        enqueue_io(
+            &state,
+            IoJob::ApplyTheme {
+                mode: ThemeMode::Dynamic,
+                scheme_path,
+            },
+        );
+    }
 
     if let Some(vault_path) = config.resolved_vault_path() {
         activate_vault(&widgets, &quick_widgets, &state, vault_path);
@@ -358,11 +384,13 @@ fn capture_hypr_context_async(ui_tx: Sender<UiMessage>, target: ContextTarget) {
 fn spawn_io_worker(
     io_rx: Receiver<IoJob>,
     ui_tx: Sender<UiMessage>,
+    theme_tx: Sender<()>,
     sync_tracker: Arc<Mutex<SyncTracker>>,
 ) {
     let builder = thread::Builder::new().name("notespdy-io".to_string());
     let spawn_res = builder.spawn(move || {
         let mut remapped_paths: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut theme_watcher: Option<ThemeWatcher> = None;
         while let Ok(job) = io_rx.recv_blocking() {
             match job {
                 IoJob::ScanVault {
@@ -542,6 +570,32 @@ fn spawn_io_worker(
                         .map_err(|err| err.to_string());
                     let _ = ui_tx.send_blocking(UiMessage::FilePreviewLoaded { path, result });
                 }
+                IoJob::ApplyTheme { mode, scheme_path } => match mode {
+                    ThemeMode::Classic => {
+                        drop(theme_watcher.take());
+                        tracing::debug!("Applied Classic theme and stopped ThemeWatcher");
+                        let _ = ui_tx.send_blocking(UiMessage::ThemeCssUpdated(String::new()));
+                    }
+                    ThemeMode::Dynamic => {
+                        let palette = DynamicPalette::load_from_path(&scheme_path);
+                        let css = build_dynamic_css(&palette);
+                        let watcher = ThemeWatcher::start(scheme_path, theme_tx.clone());
+                        tracing::debug!(
+                            active = watcher.is_active(),
+                            path = %watcher.scheme_path().display(),
+                            "Applied Dynamic theme"
+                        );
+                        theme_watcher = Some(watcher);
+                        let _ = ui_tx.send_blocking(UiMessage::ThemeCssUpdated(css));
+                    }
+                },
+                IoJob::ReloadDynamicTheme { scheme_path } => {
+                    if theme_watcher.is_some() {
+                        let palette = DynamicPalette::load_from_path(&scheme_path);
+                        let css = build_dynamic_css(&palette);
+                        let _ = ui_tx.send_blocking(UiMessage::ThemeCssUpdated(css));
+                    }
+                }
             }
         }
     });
@@ -597,13 +651,25 @@ fn load_base_css() {
     }
 }
 
-fn create_font_css_provider() -> gtk4::CssProvider {
+fn create_theme_css_provider() -> gtk4::CssProvider {
     let provider = gtk4::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+    }
+    provider
+}
+
+fn create_font_css_provider() -> gtk4::CssProvider {
+    let provider = gtk4::CssProvider::new();
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
         );
     }
     provider
@@ -694,6 +760,7 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
         "Window initialized as standard xdg_toplevel"
     );
 
+    let theme_css_provider = create_theme_css_provider();
     let font_css_provider = create_font_css_provider();
 
     // --- Vista D: Onboarding ---
@@ -1164,6 +1231,42 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
     font_card.append(&font_desc);
     font_card.append(&font_row);
 
+    // Sección Diseño (Clásico vs Dinámico adaptativo al wallpaper)
+    let theme_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    theme_card.add_css_class("notespdy-section-card");
+
+    let theme_heading = gtk4::Label::new(Some("Diseño"));
+    theme_heading.set_xalign(0.0);
+    theme_heading.add_css_class("notespdy-section-title");
+
+    let theme_desc = gtk4::Label::new(Some(
+        "Elige entre el estilo oscuro minimalista clásico o la paleta dinámica adaptada a tu wallpaper.",
+    ));
+    theme_desc.set_xalign(0.0);
+    theme_desc.set_wrap(true);
+    theme_desc.add_css_class("notespdy-section-desc");
+
+    let theme_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+
+    let theme_classic_btn = gtk4::ToggleButton::with_label("Clásico");
+    theme_classic_btn.add_css_class("notespdy-pill-btn");
+
+    let theme_dynamic_btn = gtk4::ToggleButton::with_label("Dinámico (Wallpaper)");
+    theme_dynamic_btn.set_group(Some(&theme_classic_btn));
+    theme_dynamic_btn.add_css_class("notespdy-pill-btn");
+
+    match config.theme_mode {
+        ThemeMode::Classic => theme_classic_btn.set_active(true),
+        ThemeMode::Dynamic => theme_dynamic_btn.set_active(true),
+    }
+
+    theme_row.append(&theme_classic_btn);
+    theme_row.append(&theme_dynamic_btn);
+
+    theme_card.append(&theme_heading);
+    theme_card.append(&theme_desc);
+    theme_card.append(&theme_row);
+
     // Sección Abrir archivos externos (file_opener)
     let opener_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     opener_card.add_css_class("notespdy-section-card");
@@ -1221,6 +1324,7 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
     opener_card.append(&opener_input_row);
 
     settings_body.append(&vault_card);
+    settings_body.append(&theme_card);
     settings_body.append(&font_card);
     settings_body.append(&opener_card);
 
@@ -1439,11 +1543,14 @@ fn create_widgets(app: &gtk4::Application, config: &Config) -> UiWidgets {
         font_system_btn,
         font_hack_btn,
         font_mono_btn,
+        theme_classic_btn,
+        theme_dynamic_btn,
         opener_auto_btn,
         opener_zed_btn,
         opener_custom_sentinel,
         file_opener_entry,
         file_opener_apply_btn,
+        theme_css_provider,
         font_css_provider,
     }
 }
@@ -1982,6 +2089,24 @@ fn wire_events(widgets: &UiWidgets, quick: &QuickWidgets, state: &Rc<RefCell<UiS
         });
     }
 
+    // Selectores de diseño (Clásico / Dinámico)
+    {
+        let state = Rc::clone(state);
+        widgets.theme_classic_btn.connect_toggled(move |btn| {
+            if btn.is_active() && !state.borrow().suppress_updates {
+                update_theme_mode_preference(&state, ThemeMode::Classic);
+            }
+        });
+    }
+    {
+        let state = Rc::clone(state);
+        widgets.theme_dynamic_btn.connect_toggled(move |btn| {
+            if btn.is_active() && !state.borrow().suppress_updates {
+                update_theme_mode_preference(&state, ThemeMode::Dynamic);
+            }
+        });
+    }
+
     // Configuración de file_opener en Ajustes
     {
         let w = widgets.clone();
@@ -2026,6 +2151,32 @@ fn wire_events(widgets: &UiWidgets, quick: &QuickWidgets, state: &Rc<RefCell<UiS
             update_file_opener_preference(&w, &state, &val);
         });
         widgets.file_opener_entry.add_controller(focus_ctrl);
+    }
+}
+
+fn update_theme_mode_preference(state: &Rc<RefCell<UiState>>, mode: ThemeMode) {
+    let (config_to_save, scheme_path, changed) = {
+        let mut st = state.borrow_mut();
+        let changed = st.config.theme_mode != mode;
+        if changed {
+            st.config.theme_mode = mode;
+        }
+        (
+            st.config.clone(),
+            st.config.resolved_caelestia_scheme_path(),
+            changed,
+        )
+    };
+
+    enqueue_io(state, IoJob::ApplyTheme { mode, scheme_path });
+
+    if changed {
+        enqueue_io(
+            state,
+            IoJob::SaveConfig {
+                config: config_to_save,
+            },
+        );
     }
 }
 
@@ -2931,6 +3082,24 @@ fn spawn_watcher_event_loop(
     });
 }
 
+fn spawn_theme_event_loop(state: Rc<RefCell<UiState>>, theme_rx: Receiver<()>) {
+    glib::MainContext::default().spawn_local(async move {
+        while theme_rx.recv().await.is_ok() {
+            let reload_path = {
+                let st = state.borrow();
+                if st.config.theme_mode == ThemeMode::Dynamic {
+                    Some(st.config.resolved_caelestia_scheme_path())
+                } else {
+                    None
+                }
+            };
+            if let Some(scheme_path) = reload_path {
+                enqueue_io(&state, IoJob::ReloadDynamicTheme { scheme_path });
+            }
+        }
+    });
+}
+
 fn spawn_ipc_loop(
     widgets: UiWidgets,
     quick: QuickWidgets,
@@ -3077,6 +3246,9 @@ fn handle_ui_message(
                 set_status_with_tooltip(widgets, &msg, Some(&msg), StatusKind::Error);
             }
         },
+        UiMessage::ThemeCssUpdated(css) => {
+            widgets.theme_css_provider.load_from_string(&css);
+        }
         UiMessage::VaultScanned { vault_root, result } => {
             let is_current = state
                 .borrow()

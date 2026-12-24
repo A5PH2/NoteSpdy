@@ -14,8 +14,11 @@ Aplicación nativa de notas rápidas y gestor contextual para **Hyprland / Wayla
 
 Funcionalidades implementadas (Fases 1–3):
 
+- **Motor de temas dual (`classic` y `dynamic` adaptativo al wallpaper)**:
+  - **Clásico (`classic`)**: estética oscura minimalista neutra.
+  - **Dinámico (`dynamic`)**: lee la paleta real de Caelestia (`~/.local/state/caelestia/scheme.json` o `caelestia_scheme_path`), aplica superficies translúcidas teñidas con el wallpaper y vigila el archivo con `notify` para actualizar `--modal` y `--quick` en caliente al cambiar de fondo de pantalla (con fallback cristal oscuro si no hay Caelestia). Alternable al instante desde `⚙` Ajustes.
 - **Panel lateral de Notas Rápidas (`--quick`, `380×460`, `gtk4-layer-shell`)**:
-  - Anclado al borde derecho (`Edge::Right`, centrado verticalmente) con `Layer::Overlay`, **`KeyboardMode::OnDemand`** (nunca bloquea el teclado del resto del sistema) y margen derecho configurable `quick_right_margin` (default `64` px) para no encimarse con el OSD de volumen/brillo.
+  - Anclado al borde derecho (`Edge::Right`, centrado verticalmente) con `Layer::Overlay`, **`KeyboardMode::OnDemand`** (nunca bloquea el teclado del resto del sistema) y margen derecho configurable `quick_right_margin` (default `16` px).
   - Estado único compartido en el daemon con `--modal` (un solo `NoteIndex`, `VaultWatcher` y worker de I/O) y exclusividad limpia entre ambas ventanas.
   - Cabecera compacta con selector desplegable de notas rápidas, indicador de app activa, `+` (`Ctrl + N`), Pin, botón **Expandir al Modal** (abre la nota en vista completa) y `×`, más título sincronizado `.md` y editor `GtkSourceView 5`.
   - Comando `notespdy new --quick` para crear una nota rápida en disco al instante y abrir el panel con foco listo para escribir.
@@ -70,11 +73,13 @@ cargo test
 cargo build --release
 ```
 
-El binario compilado queda en `target/release/notespdy`. Para instalarlo en tu usuario y que tanto Hyprland como Caelestia lo encuentren tras reiniciar:
+El binario compilado queda en `target/release/notespdy`. Para instalarlo localmente **sin `sudo`** (binario en `~/.local/bin/notespdy`, ícono 256×256 en `~/.local/share/icons/hicolor/256x256/apps/notespdy.png` y lanzador `.desktop`):
 
 ```bash
-install -Dm755 target/release/notespdy ~/.local/bin/notespdy
-install -Dm644 integrations/desktop/notespdy.desktop ~/.local/share/applications/notespdy.desktop
+./scripts/install-local.sh
+
+# Opcional: instalar y habilitar también el daemon como servicio systemd --user
+./scripts/install-local.sh --systemd
 ```
 
 ## Integración con Caelestia (OSD derecho)
@@ -127,12 +132,14 @@ bind = SUPER, N, exec, notespdy toggle --modal
 bind = SUPER SHIFT, N, exec, notespdy toggle --quick
 bind = SUPER ALT, N, exec, notespdy new --quick
 
-# Modal completo flotante, centrado y fijado entre workspaces
-windowrule = float on, center on, pin on, size 820 540, match:class ^(notespdy)$
+# Modal completo flotante, centrado, fijado entre workspaces y con blur/translucidez para modo dynamic
+windowrule = float on, center on, pin on, size 820 540, opacity 0.98 0.94, match:class ^(notespdy)$
 
-# Opcional: desenfoque (blur) de fondo sobre el panel lateral layer-shell
+# Desenfoque (blur) de fondo sobre el panel lateral layer-shell --quick (recomendado para modo dynamic)
 layerrule = blur on, ignore_alpha 0.2, match:namespace ^(notespdy-quick)$
 ```
+
+> **Nota sobre blur en modo `dynamic`:** asegúrate de tener `decoration:blur:enabled = true` en tu configuración de Hyprland para que el fondo translúcido de `--modal` y `--quick` muestre desenfoque real sobre las ventanas y el wallpaper.
 
 > **Hyprland `< 0.53` (sintaxis clásica):**
 > ```ini
@@ -140,7 +147,9 @@ layerrule = blur on, ignore_alpha 0.2, match:namespace ^(notespdy-quick)$
 > windowrulev2 = center, class:^(notespdy)$
 > windowrulev2 = pin, class:^(notespdy)$
 > windowrulev2 = size 820 540, class:^(notespdy)$
+> windowrulev2 = opacity 0.98 0.94, class:^(notespdy)$
 > layerrule = blur, notespdy-quick
+> layerrule = ignorealpha 0.2, notespdy-quick
 > ```
 
 ### Configuración en Lua (`hyprland.lua`)
@@ -152,6 +161,13 @@ hl.window_rule({
   center = true,
   pin = true,
   size = { 820, 540 },
+  opacity = { 0.98, 0.94 },
+})
+
+hl.layer_rule({
+  match = { namespace = "^(notespdy-quick)$" },
+  blur = true,
+  ignore_alpha = 0.2,
 })
 ```
 
@@ -165,7 +181,9 @@ autosave_debounce_ms = 500
 font_family = "system"
 font_size = 14
 file_opener = "auto"
-quick_right_margin = 64
+quick_right_margin = 16
+theme_mode = "classic"
+# caelestia_scheme_path = "~/.local/state/caelestia/scheme.json"
 ```
 
 | Opción | Default | Descripción |
@@ -177,4 +195,6 @@ quick_right_margin = 64
 | `font_family` | `"system"` | Tipografía del editor (`"system"` usa la fuente del sistema; puedes indicar `"Hack"`, `"Hack Nerd Font"`, `"JetBrains Mono"`, `"monospace"`, etc., con fallback seguro si no está instalada). |
 | `font_size` | `14` | Tamaño de fuente del editor en píxeles. |
 | `file_opener` | `"auto"` | Comando para abrir archivos pendientes (`"auto"` usa `xdg-open`; acepta editores configurables como `"zeditor"`, `"code"`, `"kitty"`, etc., ejecutados sin shell). También configurable desde `⚙` Ajustes. |
-| `quick_right_margin` | `64` | Margen derecho en píxeles del panel lateral `--quick` para evitar solaparse con OSDs derechos de volumen/brillo. |
+| `quick_right_margin` | `16` | Margen derecho en píxeles del panel lateral `--quick`. |
+| `theme_mode` | `"classic"` | Modo de diseño: `"classic"` (oscuro neutro) o `"dynamic"` (adaptativo al wallpaper de Caelestia con recarga en caliente). Cambiable en vivo desde `⚙` Ajustes. |
+| `caelestia_scheme_path` | *(auto)* | Ruta opcional al archivo `scheme.json` de Caelestia (por defecto detecta `$XDG_STATE_HOME/caelestia/scheme.json` o `~/.local/state/caelestia/scheme.json`). |

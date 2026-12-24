@@ -77,6 +77,7 @@ fn config_toml_roundtrip_and_defaults() {
         font_size: 16,
         file_opener: DEFAULT_FILE_OPENER.to_string(),
         quick_right_margin: DEFAULT_QUICK_RIGHT_MARGIN,
+        ..Config::default()
     };
     assert_eq!(cfg.active_notes_root(), Some(vault_dir.clone()));
     cfg.save_to(&cfg_path).expect("save config");
